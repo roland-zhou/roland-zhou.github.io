@@ -8,6 +8,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.3.2', note: '+ 按钮改为叠在折叠按钮上方，不再压住子节点' },
     { version: '1.3.1', note: '在触屏设备上点击空白画布可取消选中节点' },
     { version: '1.3.0', note: '>>>> 调整为绿色最高亮，新增 ! ~ !!!! 四级红色高亮' },
     { version: '1.2.1', note: '新增 >>>> 四级红标高亮，选中高亮节点时保留底色' },
@@ -234,10 +235,14 @@ function controls(node, side, isRoot) {
     const ctl = document.createElement('div');
     ctl.className = 'ctl';
     ctl.dataset.side = side;
-    if (!isRoot && node.children.length) {
+    const fold = !isRoot && node.children.length;
+    if (fold) {
         const label = node.folded ? `展开 ${countNodes(node) - 1} 个子节点` : '折叠子节点';
         ctl.append(controlButton('fold', label, `${icon('chevron')}<span class="count">${countNodes(node) - 1}</span>`));
     }
+    // Two buttons in a row are wider than the gap to the children, so stack them
+    // (see .ctl.stacked) with the + above the chevron.
+    ctl.classList.toggle('stacked', fold);
     const add = controlButton('add', isRoot && side === 'left' ? '在左侧新建分支' : '新建子节点', icon('plus'));
     add.dataset.side = side;
     ctl.append(add);

@@ -324,6 +324,9 @@ svg use { pointer-events: none; }
 }
 .ctl[data-side="right"] { left: 100%; }
 .ctl[data-side="left"] { right: 100%; flex-direction: row-reverse; }
+/* A fold button and a + side by side are wider than the gap to the children, so they
+   would poke into the child nodes; stack them instead, + above the chevron. */
+.ctl.stacked { flex-direction: column-reverse; }
 .node.d0 .ctl { bottom: auto; top: calc(50% - 11px); }
 .node:hover > .ctl, .node.selected > .ctl, .node.editing > .ctl { display: flex; }
 .links .fold-dot { stroke-width: 2; fill: var(--bg); }
