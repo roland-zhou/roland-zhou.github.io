@@ -8,6 +8,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.3.3', note: '移除渐隐模式' },
     { version: '1.3.2', note: '+ 按钮改为叠在折叠按钮上方，不再压住子节点' },
     { version: '1.3.1', note: '在触屏设备上点击空白画布可取消选中节点' },
     { version: '1.3.0', note: '>>>> 调整为绿色最高亮，新增 ! ~ !!!! 四级红色高亮' },
@@ -75,11 +76,7 @@ let clipboard = null;           // copied node subtrees (snapshot), synced acros
 let lastClipboardKeyAt = 0;
 let noteSession = null;
 let noteFor = null;
-// 'off', 'focus' (dim everything off the selection's path) or 'fade' (older selection
-// paths fade out gradually). Stored as '0' / '1' / 'fade' so old '1' values still mean focus.
-let viewMode = { 1: 'focus', fade: 'fade' }[localStorage.getItem(FOCUS_STORE)] ?? 'off';
-const FADE_STEPS = 10;          // current selection + 9 previous ones
-let fadeTrail = [];             // recent selections (current one first), each an array of ids
+let focusMode = localStorage.getItem(FOCUS_STORE) === '1';
 
 const activeMap = () => state.maps.find(m => m.id === state.activeId);
 const nodeEl = id => nodesEl.querySelector(`.node[data-id="${CSS.escape(id)}"]`);
@@ -249,9 +246,8 @@ function controls(node, side, isRoot) {
     return ctl;
 }
 
-// Nodes are created already dimmed when needed, so a re-render never flashes them
-// bright and then fades them back out.
-function buildNode({ node, depth, side, color }, levels = shadeLevels()) {
+// Apply focus styling before inserting nodes to avoid a flash on re-render.
+function buildNode({ node, depth, side, color }, focusedIds = focusPath()) {
     const el = document.createElement('div');
     el.className = `node d${Math.min(depth, 2)}`;
     el.dataset.id = node.id;
@@ -282,7 +278,7 @@ function buildNode({ node, depth, side, color }, levels = shadeLevels()) {
     if (depth === 0) el.append(controls(node, 'left', true), controls(node, 'right', true));
     else el.append(controls(node, side, false));
     if (selection.has(node.id)) el.classList.add('selected');
-    shade(el, levels);
+    shade(el, focusedIds);
     return el;
 }
 
@@ -435,8 +431,8 @@ function render() {
     const kept = [...selection].filter(id => index.has(id));
     setSelection(kept, index.has(selectedId) ? selectedId : kept.at(-1) ?? null, false);
     const fragment = document.createDocumentFragment();
-    const levels = shadeLevels();
-    for (const info of index.values()) fragment.append(buildNode(info, levels));
+    const focusedIds = focusPath();
+    for (const info of index.values()) fragment.append(buildNode(info, focusedIds));
     nodesEl.replaceChildren(fragment);
     relayout();
     renderChrome();
@@ -455,78 +451,51 @@ function relayout() {
     positionNote();
 }
 
-// A selection's path is the selected nodes, their ancestors and all their descendants.
-function addPath(ids, into, level) {
-    for (const id of ids) {
+// Keep the selected nodes, their ancestors and their descendants in focus.
+function focusPath() {
+    if (!focusMode || drag?.kind === 'marquee') return null;
+    const focusedIds = new Set();
+    for (const id of selection) {
         const info = index.get(id);
         if (!info) continue;
-        for (let p = info.parent; p; p = index.get(p.id).parent) if (!into.has(p.id)) into.set(p.id, level);
-        for (const sub of subtreeIds(info.node)) if (!into.has(sub)) into.set(sub, level);
+        for (let p = info.parent; p; p = index.get(p.id).parent) focusedIds.add(p.id);
+        subtreeIds(info.node, focusedIds);
     }
+    return focusedIds;
 }
 
-// Map of id -> level (0 = current selection's path, 1 = previous selection's path, ...),
-// or null when nothing should be shaded. Ids missing from the map are fully dimmed.
-// With nothing selected, focus mode dims every node and fade mode keeps showing the
-// trail as it was, with the last selection's path still at full strength.
-function shadeLevels() {
-    if (viewMode === 'off' || drag?.kind === 'marquee') return null;
-    const levels = new Map();
-    addPath(selection, levels, 0);
-    if (viewMode === 'fade') fadeTrail.forEach((ids, i) => addPath(ids, levels, i));
-    return levels;
-}
-
-// Level 0 is full strength; levels 1..8 step from 90% colour / no dimming down to
-// 0% colour / full dimming, the same look as a dimmed node in focus mode.
 // Highlighted (">" / "!") subtrees always stay at full strength.
-function shade(el, levels) {
-    const level = levels && !running.has(el.dataset.id) ? levels.get(el.dataset.id) ?? FADE_STEPS : 0;
-    const t = (level - 1) / (FADE_STEPS - 2);
-    const faded = level > 0 && t < 1;
-    el.classList.toggle('dimmed', t >= 1);
-    el.classList.toggle('faded', faded);
-    if (faded) {
-        el.style.setProperty('--fade-gray', (0.1 + 0.9 * t).toFixed(3));
-        el.style.setProperty('--fade-opacity', (1 - 0.78 * t).toFixed(3));
-    }
+function shade(el, focusedIds) {
+    const { id } = el.dataset;
+    el.classList.toggle('dimmed', focusedIds !== null && !focusedIds.has(id) && !running.has(id));
 }
 
-function applyFocus(levels = shadeLevels()) {
-    for (const el of nodesEl.children) shade(el, levels);
-    for (const el of links.children) shade(el, levels);
+function applyFocus() {
+    const focusedIds = focusPath();
+    for (const el of nodesEl.children) shade(el, focusedIds);
+    for (const el of links.children) shade(el, focusedIds);
 }
 
-// Move the current selection to the front of the trail. Deselecting leaves the trail
-// alone, so every remembered path keeps its level until a new selection is made.
-function recordTrail() {
-    if (!selection.size) return;
-    const key = ids => [...ids].sort().join('\n');
-    const now = key(selection);
-    fadeTrail = [[...selection], ...fadeTrail.filter(ids => key(ids) !== now)].slice(0, FADE_STEPS);
-}
-
-function setViewMode(mode) {
-    viewMode = viewMode === mode ? 'off' : mode;
-    try { localStorage.setItem(FOCUS_STORE, { off: '0', focus: '1', fade: 'fade' }[viewMode]); } catch { /* not critical */ }
-    syncViewButtons();
+function toggleFocus() {
+    focusMode = !focusMode;
+    try { localStorage.setItem(FOCUS_STORE, focusMode ? '1' : '0'); } catch { /* not critical */ }
+    syncFocusButton();
     applyFocus();
-    toast({ off: '已关闭专注模式', focus: '专注模式已开启', fade: '渐隐模式已开启' }[viewMode], 1200);
+    toast(focusMode ? '专注模式已开启' : '已关闭专注模式', 1200);
 }
 
-function syncViewButtons() {
-    document.querySelector('[data-cmd="focus"]').setAttribute('aria-pressed', String(viewMode === 'focus'));
-    document.querySelector('[data-cmd="fade"]').setAttribute('aria-pressed', String(viewMode === 'fade'));
+function syncFocusButton() {
+    document.querySelector('[data-cmd="focus"]').setAttribute('aria-pressed', String(focusMode));
 }
 
 function drawLinks() {
     const ns = 'http://www.w3.org/2000/svg';
     const fragment = document.createDocumentFragment();
-    const levels = shadeLevels();
+    const focusedIds = focusPath();
     const stroke = (el, color, width) => {
         el.style.stroke = `var(--b${color % PALETTE_SIZE})`;
         el.style.strokeWidth = width;
-        shade(el, levels);
+        shade(el, focusedIds);
         return el;
     };
     for (const [id, info] of index) {
@@ -600,7 +569,6 @@ function setSelection(ids, primary = ids.at(-1) ?? null, paint = true) {
     if (primary) selection.add(primary);
     selectedId = primary;
     if (!paint) return;
-    if (drag?.kind !== 'marquee') recordTrail();
     for (const el of nodesEl.children) el.classList.toggle('selected', selection.has(el.dataset.id));
     applyFocus();
     updateNodeBar();
@@ -1337,7 +1305,6 @@ function endDrag(event, cancelled) {
     }
     if (current.kind === 'marquee') {
         marquee.hidden = true;
-        if (current.moved) recordTrail();
         applyFocus();
         if (!current.moved && !cancelled) {
             select(null);
@@ -1581,7 +1548,6 @@ function openMap(id) {
     if (editing) finishEdit(true);
     state.activeId = id;
     select(null);
-    fadeTrail = [];
     notePanel.hidden = true;
     scheduleSave();
     render();
@@ -2025,8 +1991,7 @@ const commands = {
     },
     undo, redo,
     export: () => exportMaps([activeMap()]),
-    focus: () => setViewMode('focus'),
-    fade: () => setViewMode('fade'),
+    focus: toggleFocus,
     help: () => {
         helpPanel.hidden = !helpPanel.hidden;
         if (!helpPanel.hidden) closeNote();
@@ -2115,9 +2080,9 @@ document.addEventListener('keydown', event => {
     if (event.metaKey || event.ctrlKey) return;
 
     if (event.altKey) {
-        if (event.code === 'KeyF' || event.code === 'KeyG') {
+        if (event.code === 'KeyF') {
             event.preventDefault();
-            setViewMode(event.code === 'KeyF' ? 'focus' : 'fade');
+            toggleFocus();
             return;
         }
         const actions = { KeyT: toggleTask, KeyC: () => toggleDone(), KeyN: () => openNote(), Period: () => toggleFold() };
@@ -2204,7 +2169,6 @@ function renderHelp() {
         ['完成待办', '⌥ C'],
         ['备注', '⌥ N'],
         ['专注模式', '⌥ F'],
-        ['渐隐模式', '⌥ G'],
         ['截止日期（标题末尾）', '11.20 / 11-20 / 11.20 23:00'],
         ['快捷日期（保存时转成日期）', 'today / tmr / sun / next mon / 23:32'],
         ['等待中（标题开头）', '=== QA testing'],
@@ -2259,7 +2223,7 @@ try { hadExistingData = localStorage.getItem(STORE) !== null; } catch { /* stora
 load();
 $('app-version').textContent = `v${APP_VERSION}`;
 renderHelp();
-syncViewButtons();
+syncFocusButton();
 render();
 fit();
 checkVersionUpdate(hadExistingData);
