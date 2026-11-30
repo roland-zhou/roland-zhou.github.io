@@ -228,16 +228,28 @@ svg use { pointer-events: none; }
 /* Deadline badge for a trailing "MM-DD" / "MM-DD HH:MM". */
 .node .due {
     --due-bg: var(--due-upcoming-bg); --due-ink: var(--due-upcoming-ink);
+    --due-strength: var(--due-mix, 100%);
     display: inline-block; margin-left: .4em; padding: 0 .5em; border-radius: 999px;
     font-size: .78em; font-weight: 550; line-height: 1.55; vertical-align: .08em;
     white-space: nowrap; font-variant-numeric: tabular-nums;
-    background: color-mix(in srgb, var(--due-bg) var(--due-mix, 100%), var(--due-neutral-bg));
-    color: color-mix(in srgb, var(--due-ink) var(--due-mix, 100%), var(--due-neutral-ink));
+    background: color-mix(in srgb, var(--due-bg) var(--due-strength), var(--due-neutral-bg));
+    color: color-mix(in srgb, var(--due-ink) var(--due-strength), var(--due-neutral-ink));
 }
 .node .due[data-state="overdue"] { --due-bg: var(--due-overdue-bg); --due-ink: var(--due-overdue-ink); }
 /* White text stops reading once the red has faded, so faded overdue badges use dark red text. */
 .node .due[data-state="overdue"].pale { --due-ink: var(--due-overdue-pale-ink); }
 .node .due[data-state="today"] { --due-bg: var(--due-today-bg); --due-ink: var(--due-today-ink); }
+.due-highlight .node[data-due-urgency="today"] { --urgency-color: var(--due-today-ink); }
+.due-highlight .node[data-due-urgency="overdue"] { --urgency-color: var(--due-overdue-bg); }
+.due-highlight .node[data-due-urgency]:not(.drop-inside) {
+    outline: 1.5px solid color-mix(in srgb, var(--urgency-color) 75%, transparent);
+    outline-offset: 1px;
+}
+.due-highlight .node[data-due-urgency]:not(.running, .selected, .drop-inside) {
+    background: color-mix(in srgb, var(--urgency-color) 14%, var(--bg));
+}
+.due-highlight .node[data-due-urgency] .due { --due-strength: 100%; }
+.due-highlight .node[data-due-urgency="overdue"] .due { --due-ink: var(--due-overdue-ink); }
 /* Waiting badge for a leading "===": a running hourglass and how long we have waited. */
 .node .wait {
     display: inline-block; margin-right: .45em; padding: 0 .55em 0 .4em;
@@ -494,7 +506,9 @@ kbd { font: 12px/1 inherit; padding: 3px 5px; border-radius: 5px; background: va
 
 @media (max-width: 640px) {
     .node-bar { bottom: 62px; }
-    .doc-bar { max-width: calc(100vw - 190px); }
+    .doc-bar { max-width: calc(100vw - 217px - env(safe-area-inset-right)); }
+    .tool-bar { right: calc(12px + env(safe-area-inset-right)); gap: 0; }
+    .tool-bar .icon-btn { width: 28px; }
     .help { left: 12px; right: 12px; width: auto; }
     .sync-bar { left: 12px; bottom: calc(16px + env(safe-area-inset-bottom)); }
     body.sidebar-open .sync-bar { display: none; }

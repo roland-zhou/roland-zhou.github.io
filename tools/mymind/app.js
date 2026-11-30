@@ -8,6 +8,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.4.0', note: '新增可与专注模式同时开启的到期高亮' },
     { version: '1.3.3', note: '移除渐隐模式' },
     { version: '1.3.2', note: '+ 按钮改为叠在折叠按钮上方，不再压住子节点' },
     { version: '1.3.1', note: '在触屏设备上点击空白画布可取消选中节点' },
@@ -21,6 +22,7 @@ const APP_VERSION = RELEASES[0].version;
 
 const STORE = 'mymind.v1';
 const FOCUS_STORE = 'mymind.focus';
+const DUE_HIGHLIGHT_STORE = 'mymind.dueHighlight';
 const CLIPBOARD_STORE = 'mymind.clipboard';
 const VERSION_STORE = 'mymind.version';
 
@@ -77,6 +79,7 @@ let lastClipboardKeyAt = 0;
 let noteSession = null;
 let noteFor = null;
 let focusMode = localStorage.getItem(FOCUS_STORE) === '1';
+let dueHighlight = localStorage.getItem(DUE_HIGHLIGHT_STORE) === '1';
 
 const activeMap = () => state.maps.find(m => m.id === state.activeId);
 const nodeEl = id => nodesEl.querySelector(`.node[data-id="${CSS.escape(id)}"]`);
@@ -246,8 +249,7 @@ function controls(node, side, isRoot) {
     return ctl;
 }
 
-// Apply focus styling before inserting nodes to avoid a flash on re-render.
-function buildNode({ node, depth, side, color }, focusedIds = focusPath()) {
+function buildNode({ node, depth, side, color }) {
     const el = document.createElement('div');
     el.className = `node d${Math.min(depth, 2)}`;
     el.dataset.id = node.id;
@@ -267,8 +269,8 @@ function buildNode({ node, depth, side, color }, focusedIds = focusPath()) {
     }
     const text = document.createElement('span');
     text.className = 'text';
-    fillText(text, node);
     el.append(text);
+    fillText(text, node);
     if (node.note) {
         const mark = controlButton('note-mark', '查看备注', icon('note'));
         mark.dataset.act = 'note';
@@ -278,7 +280,6 @@ function buildNode({ node, depth, side, color }, focusedIds = focusPath()) {
     if (depth === 0) el.append(controls(node, 'left', true), controls(node, 'right', true));
     else el.append(controls(node, side, false));
     if (selection.has(node.id)) el.classList.add('selected');
-    shade(el, focusedIds);
     return el;
 }
 
@@ -299,17 +300,18 @@ function fillText(el, node) {
         value = value.slice(wait);
     }
     const due = parseDue(value);
+    let badge;
     if (due) {
-        const badge = document.createElement('span');
+        badge = document.createElement('span');
         badge.className = 'due';
         badge.due = due;
         badge.done = done;
-        paintDue(badge);
         parts.push(value.slice(0, due.index).trimEnd(), badge);
     } else {
         parts.push(value);
     }
     el.replaceChildren(...parts);
+    if (badge) paintDue(badge);
 }
 
 // A plump hourglass, drawn inline so the sand can move. At rest all the sand is at the bottom.
@@ -396,6 +398,9 @@ function paintDue(badge, now = new Date()) {
     else if (state === 'upcoming') strength = 1 - clamp01((days - 3) / 11);
     if (badge.done) strength = 0;
     badge.dataset.state = state;
+    const node = badge.closest('.node');
+    if (!badge.done && state !== 'upcoming') node.dataset.dueUrgency = state;
+    else delete node.dataset.dueUrgency;
     badge.classList.toggle('pale', strength < 0.7);
     badge.style.setProperty('--due-mix', `${Math.round(strength * 100)}%`);
     const status = badge.done ? '已完成' : state === 'today' ? '今天到期' : state === 'overdue' ? (days ? `已过期 ${days} 天` : hours ? `已过期 ${hours} 小时` : '刚刚过期') : `还有 ${days} 天`;
@@ -410,6 +415,7 @@ setInterval(() => {
     for (const badge of nodesEl.querySelectorAll('.due')) grew = paintDue(badge, now) || grew;
     for (const badge of nodesEl.querySelectorAll('.wait')) grew = paintWait(badge, now.getTime()) || grew;
     if (grew) relayout();
+    else if (focusMode && dueHighlight) applyFocus();
 }, 60e3);
 
 function render() {
@@ -431,8 +437,7 @@ function render() {
     const kept = [...selection].filter(id => index.has(id));
     setSelection(kept, index.has(selectedId) ? selectedId : kept.at(-1) ?? null, false);
     const fragment = document.createDocumentFragment();
-    const focusedIds = focusPath();
-    for (const info of index.values()) fragment.append(buildNode(info, focusedIds));
+    for (const info of index.values()) fragment.append(buildNode(info));
     nodesEl.replaceChildren(fragment);
     relayout();
     renderChrome();
@@ -472,6 +477,9 @@ function shade(el, focusedIds) {
 
 function applyFocus() {
     const focusedIds = focusPath();
+    if (focusedIds && dueHighlight) {
+        for (const el of nodesEl.querySelectorAll('[data-due-urgency]')) focusedIds.add(el.dataset.id);
+    }
     for (const el of nodesEl.children) shade(el, focusedIds);
     for (const el of links.children) shade(el, focusedIds);
 }
@@ -488,14 +496,25 @@ function syncFocusButton() {
     document.querySelector('[data-cmd="focus"]').setAttribute('aria-pressed', String(focusMode));
 }
 
+function toggleDueHighlight() {
+    dueHighlight = !dueHighlight;
+    try { localStorage.setItem(DUE_HIGHLIGHT_STORE, dueHighlight ? '1' : '0'); } catch { /* not critical */ }
+    syncDueHighlight();
+    applyFocus();
+    toast(dueHighlight ? '到期高亮已开启' : '已关闭到期高亮', 1200);
+}
+
+function syncDueHighlight() {
+    canvas.classList.toggle('due-highlight', dueHighlight);
+    document.querySelector('[data-cmd="due-highlight"]').setAttribute('aria-pressed', String(dueHighlight));
+}
+
 function drawLinks() {
     const ns = 'http://www.w3.org/2000/svg';
     const fragment = document.createDocumentFragment();
-    const focusedIds = focusPath();
     const stroke = (el, color, width) => {
         el.style.stroke = `var(--b${color % PALETTE_SIZE})`;
         el.style.strokeWidth = width;
-        shade(el, focusedIds);
         return el;
     };
     for (const [id, info] of index) {
@@ -1992,6 +2011,7 @@ const commands = {
     undo, redo,
     export: () => exportMaps([activeMap()]),
     focus: toggleFocus,
+    'due-highlight': toggleDueHighlight,
     help: () => {
         helpPanel.hidden = !helpPanel.hidden;
         if (!helpPanel.hidden) closeNote();
@@ -2224,6 +2244,7 @@ load();
 $('app-version').textContent = `v${APP_VERSION}`;
 renderHelp();
 syncFocusButton();
+syncDueHighlight();
 render();
 fit();
 checkVersionUpdate(hadExistingData);
