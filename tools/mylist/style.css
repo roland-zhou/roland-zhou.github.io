@@ -762,8 +762,13 @@ svg use { pointer-events: none; }
     transition: border-color .15s, background .15s, color .15s, transform .14s;
 }
 
-.task-check:hover {
-    border-color: var(--accent);
+/* Touch browsers keep :hover on the last tapped element (and may re-apply it to
+   whatever lands under the finger after a re-render), so only hint on mouse-like
+   pointers. Otherwise finishing a task can leave the next task looking selected. */
+@media (hover: hover) and (pointer: fine) {
+    .task-check:hover {
+        border-color: var(--accent);
+    }
 }
 
 .task-check:active {
