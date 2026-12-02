@@ -8,6 +8,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.4.1', note: '专注模式下，今日到期与超期节点的子节点不再低亮' },
     { version: '1.4.0', note: '新增可与专注模式同时开启的到期高亮' },
     { version: '1.3.3', note: '移除渐隐模式' },
     { version: '1.3.2', note: '+ 按钮改为叠在折叠按钮上方，不再压住子节点' },
@@ -478,7 +479,10 @@ function shade(el, focusedIds) {
 function applyFocus() {
     const focusedIds = focusPath();
     if (focusedIds && dueHighlight) {
-        for (const el of nodesEl.querySelectorAll('[data-due-urgency]')) focusedIds.add(el.dataset.id);
+        for (const el of nodesEl.querySelectorAll('[data-due-urgency]')) {
+            const info = index.get(el.dataset.id);
+            if (info) subtreeIds(info.node, focusedIds);
+        }
     }
     for (const el of nodesEl.children) shade(el, focusedIds);
     for (const el of links.children) shade(el, focusedIds);
