@@ -8,6 +8,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.5.0', note: '新增超级专注模式（⇧⌥F），仅单独提取并展示高亮节点' },
     { version: '1.4.1', note: '专注模式下，今日到期与超期节点的子节点不再低亮' },
     { version: '1.4.0', note: '新增可与专注模式同时开启的到期高亮' },
     { version: '1.3.3', note: '移除渐隐模式' },
@@ -23,6 +24,7 @@ const APP_VERSION = RELEASES[0].version;
 
 const STORE = 'mymind.v1';
 const FOCUS_STORE = 'mymind.focus';
+const SUPER_FOCUS_STORE = 'mymind.superFocus';
 const DUE_HIGHLIGHT_STORE = 'mymind.dueHighlight';
 const CLIPBOARD_STORE = 'mymind.clipboard';
 const VERSION_STORE = 'mymind.version';
@@ -64,7 +66,9 @@ const helpPanel = $('help');
 const fileInput = $('file-input');
 
 let state = { maps: [], activeId: null, deletedMaps: {} };
-let index = new Map();
+let fullIndex = new Map();      // full visible-by-fold index of the active map
+let index = new Map();          // currently rendered index (equals fullIndex unless superFocusMode is on)
+let viewRoot = null;            // layout root (activeMap().root or projected root in superFocusMode)
 let running = new Map();        // id -> { kind: 'run' | 'alert', level: 1..4 } for ">" / "!" nodes and their subtrees
 let positions = new Map();
 let selectedId = null;          // primary (focused) node
@@ -79,7 +83,8 @@ let clipboard = null;           // copied node subtrees (snapshot), synced acros
 let lastClipboardKeyAt = 0;
 let noteSession = null;
 let noteFor = null;
-let focusMode = localStorage.getItem(FOCUS_STORE) === '1';
+let superFocusMode = localStorage.getItem(SUPER_FOCUS_STORE) === '1';
+let focusMode = !superFocusMode && localStorage.getItem(FOCUS_STORE) === '1';
 let dueHighlight = localStorage.getItem(DUE_HIGHLIGHT_STORE) === '1';
 
 const activeMap = () => state.maps.find(m => m.id === state.activeId);
@@ -250,13 +255,21 @@ function controls(node, side, isRoot) {
     return ctl;
 }
 
-function buildNode({ node, depth, side, color }) {
+function buildNode({ node, depth, side, color, viewDepth, crumb }) {
+    const vDepth = viewDepth ?? depth;
     const el = document.createElement('div');
-    el.className = `node d${Math.min(depth, 2)}`;
+    el.className = `node d${Math.min(vDepth, 2)}`;
     el.dataset.id = node.id;
     el.dataset.side = side;
     el.style.setProperty('--c', `var(--b${color % PALETTE_SIZE})`);
     el.classList.toggle('folded', Boolean(node.folded && node.children.length));
+    if (crumb) {
+        el.classList.add('has-crumb');
+        const c = document.createElement('span');
+        c.className = 'crumb';
+        c.textContent = crumb;
+        el.append(c);
+    }
     const hl = running.get(node.id);
     el.classList.toggle('running', Boolean(hl));
     if (hl) {
@@ -278,7 +291,7 @@ function buildNode({ node, depth, side, color }) {
         mark.title = node.note.length > 160 ? node.note.slice(0, 160) + '…' : node.note;
         el.append(mark);
     }
-    if (depth === 0) el.append(controls(node, 'left', true), controls(node, 'right', true));
+    if (vDepth === 0) el.append(controls(node, 'left', true), controls(node, 'right', true));
     else el.append(controls(node, side, false));
     if (selection.has(node.id)) el.classList.add('selected');
     return el;
@@ -412,6 +425,10 @@ function paintDue(badge, now = new Date()) {
 // Re-paint every minute so deadlines and waiting times move on without a re-render.
 setInterval(() => {
     const now = new Date();
+    if (superFocusMode && dueHighlight && !editing && !drag) {
+        render();
+        return;
+    }
     let grew = false;
     for (const badge of nodesEl.querySelectorAll('.due')) grew = paintDue(badge, now) || grew;
     for (const badge of nodesEl.querySelectorAll('.wait')) grew = paintWait(badge, now.getTime()) || grew;
@@ -419,12 +436,60 @@ setInterval(() => {
     else if (focusMode && dueHighlight) applyFocus();
 }, 60e3);
 
+function isDueUrgent(node, now = new Date()) {
+    if (node.task === 'done') return false;
+    let value = node.text;
+    const hl = parseHighlight(value);
+    if (hl) value = value.slice(hl.length);
+    const wait = waitPrefix(value);
+    if (wait) value = value.slice(wait);
+    const due = parseDue(value);
+    if (!due) return false;
+    return dueStatus(due, now).state !== 'upcoming';
+}
+
+function isHighlightTrigger(node, now = new Date()) {
+    return Boolean(parseHighlight(node.text)) || (dueHighlight && isDueUrgent(node, now));
+}
+
+// Project the map down to only highlighted (">" / "!", plus today/overdue when dueHighlight is on)
+// subtrees attached directly to the root, keeping real node/parent references for editing and mutations.
+function buildSuperFocus(root, all, now = new Date()) {
+    if (isHighlightTrigger(root, now)) return { viewIndex: all, viewRoot: root };
+    const viewIndex = new Map();
+    viewIndex.set(root.id, { ...all.get(root.id), viewParent: null, viewDepth: 0, crumb: '' });
+    const topNodes = [];
+    const addSubtree = (node, vParent, vDepth, crumb) => {
+        const info = all.get(node.id);
+        if (!info) return;
+        viewIndex.set(node.id, { ...info, viewParent: vParent, viewDepth: vDepth, crumb });
+        if (node.folded) return;
+        for (const child of node.children) addSubtree(child, node, vDepth + 1, '');
+    };
+    const scan = (node, ancestors) => {
+        if (node.folded) return;
+        for (const child of node.children) {
+            const info = all.get(child.id);
+            if (!info) continue;
+            if (isHighlightTrigger(child, now)) {
+                topNodes.push({ id: child.id, side: info.side, folded: child.folded, children: child.children });
+                addSubtree(child, root, 1, ancestors.join(' › '));
+            } else {
+                const label = child.text.slice(waitPrefix(child.text)).trim() || '未命名';
+                scan(child, [...ancestors, label]);
+            }
+        }
+    };
+    scan(root, []);
+    return { viewIndex, viewRoot: { id: root.id, children: topNodes } };
+}
+
 function render() {
     if (drag?.kind === 'node') cancelDrag();
     const map = activeMap();
-    index = buildIndex(map.root);
+    fullIndex = buildIndex(map.root);
     running = new Map();
-    for (const { node, parent } of index.values()) {
+    for (const { node, parent } of fullIndex.values()) {
         const inherited = parent ? running.get(parent.id) : null;
         const own = parseHighlight(node.text);
         let eff = inherited;
@@ -434,6 +499,12 @@ function render() {
                 : { kind: own.kind, level: own.level };
         }
         if (eff) running.set(node.id, eff);
+    }
+    if (superFocusMode) {
+        ({ viewIndex: index, viewRoot } = buildSuperFocus(map.root, fullIndex));
+    } else {
+        index = fullIndex;
+        viewRoot = map.root;
     }
     const kept = [...selection].filter(id => index.has(id));
     setSelection(kept, index.has(selectedId) ? selectedId : kept.at(-1) ?? null, false);
@@ -447,7 +518,7 @@ function render() {
 function relayout() {
     const sizes = new Map();
     for (const el of nodesEl.children) sizes.set(el.dataset.id, { w: el.offsetWidth, h: el.offsetHeight });
-    positions = computeLayout(activeMap().root, sizes);
+    positions = computeLayout(viewRoot ?? activeMap().root, sizes);
     for (const el of nodesEl.children) {
         const p = positions.get(el.dataset.id);
         el.style.transform = `translate(${p.x}px, ${p.y}px)`;
@@ -459,7 +530,7 @@ function relayout() {
 
 // Keep the selected nodes, their ancestors and their descendants in focus.
 function focusPath() {
-    if (!focusMode || drag?.kind === 'marquee') return null;
+    if (!focusMode || superFocusMode || drag?.kind === 'marquee') return null;
     const focusedIds = new Set();
     for (const id of selection) {
         const info = index.get(id);
@@ -489,10 +560,21 @@ function applyFocus() {
 }
 
 function toggleFocus() {
+    const wasSuper = superFocusMode;
     focusMode = !focusMode;
+    if (focusMode && superFocusMode) {
+        superFocusMode = false;
+        try { localStorage.setItem(SUPER_FOCUS_STORE, '0'); } catch { /* not critical */ }
+        syncSuperFocusButton();
+    }
     try { localStorage.setItem(FOCUS_STORE, focusMode ? '1' : '0'); } catch { /* not critical */ }
     syncFocusButton();
-    applyFocus();
+    if (wasSuper) {
+        render();
+        fit();
+    } else {
+        applyFocus();
+    }
     toast(focusMode ? '专注模式已开启' : '已关闭专注模式', 1200);
 }
 
@@ -500,11 +582,42 @@ function syncFocusButton() {
     document.querySelector('[data-cmd="focus"]').setAttribute('aria-pressed', String(focusMode));
 }
 
+function toggleSuperFocus() {
+    if (editing) finishEdit(true);
+    superFocusMode = !superFocusMode;
+    if (superFocusMode && focusMode) {
+        focusMode = false;
+        try { localStorage.setItem(FOCUS_STORE, '0'); } catch { /* not critical */ }
+        syncFocusButton();
+    }
+    try { localStorage.setItem(SUPER_FOCUS_STORE, superFocusMode ? '1' : '0'); } catch { /* not critical */ }
+    syncSuperFocusButton();
+    render();
+    fit();
+    if (!superFocusMode) {
+        toast('已关闭超级专注模式', 1200);
+    } else if (viewRoot && viewRoot.children.length === 0 && !isHighlightTrigger(activeMap().root)) {
+        toast('超级专注模式已开启（暂无高亮节点，可用 > 或 ! 标记）', 2600);
+    } else {
+        toast('超级专注模式已开启，仅展示高亮节点', 1600);
+    }
+}
+
+function syncSuperFocusButton() {
+    canvas.classList.toggle('super-focus', superFocusMode);
+    document.querySelector('[data-cmd="super-focus"]').setAttribute('aria-pressed', String(superFocusMode));
+}
+
 function toggleDueHighlight() {
     dueHighlight = !dueHighlight;
     try { localStorage.setItem(DUE_HIGHLIGHT_STORE, dueHighlight ? '1' : '0'); } catch { /* not critical */ }
     syncDueHighlight();
-    applyFocus();
+    if (superFocusMode) {
+        render();
+        fit();
+    } else {
+        applyFocus();
+    }
     toast(dueHighlight ? '到期高亮已开启' : '已关闭到期高亮', 1200);
 }
 
@@ -524,7 +637,9 @@ function drawLinks() {
     for (const [id, info] of index) {
         const p = positions.get(id);
         const right = info.side === 'right';
-        if (info.node.folded && info.node.children.length && info.parent) {
+        const vParent = info.viewParent !== undefined ? info.viewParent : info.parent;
+        const vDepth = info.viewDepth ?? info.depth;
+        if (info.node.folded && info.node.children.length && vParent) {
             // A short stub with a dot marks hidden children; the controls themselves stay hidden.
             const x = right ? p.x + p.w : p.x;
             const y = p.y + p.h;
@@ -540,10 +655,10 @@ function drawLinks() {
             dot.setAttribute('r', '4');
             fragment.append(stroke(dot, info.color, '2'));
         }
-        if (!info.parent) continue;
-        const pp = positions.get(info.parent.id);
+        if (!vParent) continue;
+        const pp = positions.get(vParent.id);
         const sx = right ? pp.x + pp.w : pp.x;
-        const sy = info.depth === 1 ? pp.y + pp.h / 2 : pp.y + pp.h;
+        const sy = vDepth === 1 ? pp.y + pp.h / 2 : pp.y + pp.h;
         const ex = right ? p.x : p.x + p.w;
         const ey = p.y + p.h;
         const fx = right ? p.x + p.w : p.x;
@@ -551,7 +666,7 @@ function drawLinks() {
         const path = document.createElementNS(ns, 'path');
         path.dataset.id = id;
         path.setAttribute('d', `M${sx},${sy} C${sx + dx * 0.55},${sy} ${ex - dx * 0.55},${ey} ${ex},${ey} L${fx},${ey}`);
-        fragment.append(stroke(path, info.color, info.depth === 1 ? '3' : '2'));
+        fragment.append(stroke(path, info.color, vDepth === 1 ? '3' : '2'));
     }
     links.replaceChildren(fragment);
 }
@@ -691,7 +806,7 @@ function placeCaret(el, selectAll) {
     sel.addRange(range);
 }
 
-function startEdit(id, { created = false, replace = null } = {}) {
+function startEdit(id, { created = false, replace = null, caretAtEnd = false } = {}) {
     if (editing) finishEdit(true);
     const el = nodeEl(id);
     if (!el) return;
@@ -708,7 +823,7 @@ function startEdit(id, { created = false, replace = null } = {}) {
     // Re-measure now that the node is editable, so the box and its branch line stay aligned.
     relayout();
     text.focus({ preventScroll: true });
-    placeCaret(text, replace === null);
+    placeCaret(text, replace === null && !caretAtEnd);
     ensureVisible(id);
 }
 
@@ -802,7 +917,7 @@ nodesEl.addEventListener('focusout', event => {
 /* ---------- Node operations ---------- */
 
 // New nodes under a to-do parent are to-dos too.
-function insertNode(parent, node, at) {
+function insertNode(parent, node, at, { caretAtEnd = false } = {}) {
     if (editing) finishEdit(true);
     const snap = snapshot();
     if (parent.task) node.task = 'open';
@@ -812,7 +927,7 @@ function insertNode(parent, node, at) {
     select(node.id);
     touched();
     render();
-    startEdit(node.id, { created: true });
+    startEdit(node.id, { created: true, caretAtEnd });
 }
 
 function addChild(id = selectedId, side = 'right') {
@@ -823,9 +938,10 @@ function addChild(id = selectedId, side = 'right') {
     }
     const info = id && index.get(id);
     if (!info) return;
-    const node = createNode('');
+    const needsHighlight = superFocusMode && !running.has(info.node.id) && !(dueHighlight && isDueUrgent(info.node));
+    const node = createNode(needsHighlight ? '> ' : '');
     if (!info.parent) Object.assign(node, { side, color: nextColor(activeMap().root) });
-    insertNode(info.node, node);
+    insertNode(info.node, node, undefined, { caretAtEnd: needsHighlight });
 }
 
 function addSibling(where = 'after') {
@@ -833,10 +949,16 @@ function addSibling(where = 'after') {
     const info = selectedId && index.get(selectedId);
     if (!info) return;
     if (!info.parent) return addChild(info.node.id);
-    const node = createNode('');
+    const needsHighlight = superFocusMode && !running.has(info.parent.id) && !(dueHighlight && isDueUrgent(info.parent));
+    let prefix = '';
+    if (needsHighlight) {
+        const hl = parseHighlight(info.node.text);
+        prefix = hl ? `${(hl.kind === 'alert' ? '!' : '>').repeat(hl.level)} ` : '> ';
+    }
+    const node = createNode(prefix);
     if (info.depth === 1) Object.assign(node, { side: info.side, color: nextColor(activeMap().root) });
     const at = info.parent.children.indexOf(info.node) + (where === 'after' ? 1 : 0);
-    insertNode(info.parent, node, at);
+    insertNode(info.parent, node, at, { caretAtEnd: needsHighlight });
 }
 
 function sameSideSiblings(info) {
@@ -859,7 +981,7 @@ function deleteSelected() {
     } else {
         const removed = new Set(targets.map(t => t.node.id));
         let parent = targets[0].parent;
-        while (parent && [...removed].some(id => subtreeIds(index.get(id).node).has(parent.id))) parent = index.get(parent.id).parent;
+        while (parent && [...removed].some(id => subtreeIds(index.get(id).node).has(parent.id))) parent = fullIndex.get(parent.id)?.parent;
         next = parent ?? activeMap().root;
     }
     commit(() => {
@@ -1082,16 +1204,20 @@ function navigate(key) {
         return !best || d < best.d ? { id: n.id, d } : best;
     }, null)?.id;
     let target = null;
+    const vParent = info.viewParent !== undefined ? info.viewParent : info.parent;
+    const vDepth = info.viewDepth ?? info.depth;
     if (key === 'ArrowLeft' || key === 'ArrowRight') {
         const dir = key === 'ArrowRight' ? 'right' : 'left';
-        if (!info.parent) target = nearestY(root.children.filter(c => sideOf(c) === dir));
+        if (!vParent) target = nearestY((viewRoot ?? root).children.filter(c => sideOf(c) === dir));
         else if (info.side === dir) target = nearestY(visibleChildren(info.node));
-        else target = info.parent.id;
+        else target = vParent.id;
     } else {
         const up = key === 'ArrowUp';
         let best = null;
         for (const [id, other] of index) {
-            if (id === info.node.id || !other.parent || other.side !== info.side || other.depth !== info.depth) continue;
+            const otherParent = other.viewParent !== undefined ? other.viewParent : other.parent;
+            const otherDepth = other.viewDepth ?? other.depth;
+            if (id === info.node.id || !otherParent || other.side !== info.side || otherDepth !== vDepth) continue;
             const c = center(id);
             const dy = c.y - here.y;
             if (up ? dy >= 0 : dy <= 0) continue;
@@ -1136,7 +1262,7 @@ function findDrop(clientX, clientY) {
         if (outward) return { mode: 'inside', target: best.id };
         return { mode: y < p.y + p.h / 2 ? 'before' : 'after', target: best.id };
     }
-    const kids = root.children.filter(c => sideOf(c) === sideOfPointer && !drag.subtree.has(c.id));
+    const kids = (viewRoot ?? root).children.filter(c => sideOf(c) === sideOfPointer && !drag.subtree.has(c.id));
     if (!kids.length) return { mode: 'inside', target: root.id, side: sideOfPointer };
     for (const k of kids) {
         const p = positions.get(k.id);
@@ -1155,7 +1281,7 @@ function showDrop(drop) {
     }
     const p = positions.get(drop.target);
     const info = index.get(drop.target);
-    const gap = info.depth === 1 ? 11 : 4;
+    const gap = (info.viewDepth ?? info.depth) === 1 ? 11 : 4;
     dropLine.hidden = false;
     Object.assign(dropLine.style, {
         left: `${p.x}px`,
@@ -2015,6 +2141,7 @@ const commands = {
     undo, redo,
     export: () => exportMaps([activeMap()]),
     focus: toggleFocus,
+    'super-focus': toggleSuperFocus,
     'due-highlight': toggleDueHighlight,
     help: () => {
         helpPanel.hidden = !helpPanel.hidden;
@@ -2106,7 +2233,8 @@ document.addEventListener('keydown', event => {
     if (event.altKey) {
         if (event.code === 'KeyF') {
             event.preventDefault();
-            toggleFocus();
+            if (event.shiftKey) toggleSuperFocus();
+            else toggleFocus();
             return;
         }
         const actions = { KeyT: toggleTask, KeyC: () => toggleDone(), KeyN: () => openNote(), Period: () => toggleFold() };
@@ -2193,6 +2321,7 @@ function renderHelp() {
         ['完成待办', '⌥ C'],
         ['备注', '⌥ N'],
         ['专注模式', '⌥ F'],
+        ['超级专注模式', '⇧ ⌥ F'],
         ['截止日期（标题末尾）', '11.20 / 11-20 / 11.20 23:00'],
         ['快捷日期（保存时转成日期）', 'today / tmr / sun / next mon / 23:32'],
         ['等待中（标题开头）', '=== QA testing'],
@@ -2248,6 +2377,7 @@ load();
 $('app-version').textContent = `v${APP_VERSION}`;
 renderHelp();
 syncFocusButton();
+syncSuperFocusButton();
 syncDueHighlight();
 render();
 fit();
