@@ -5,7 +5,7 @@
  * - Extracts concise tasks formatted for MyList's composer syntax.
  */
 
-import { expandQuickDue } from './model.js?v=6';
+import { expandQuickDue } from './model.js?v=7';
 
 export const AI_SETTINGS_KEY = 'mylist:v1:settings';
 export const DEFAULT_VISION_MODEL = 'gpt-6.2-sol';

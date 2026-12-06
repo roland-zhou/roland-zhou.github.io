@@ -278,10 +278,11 @@ const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const pad2 = n => String(n).padStart(2, '0');
 
 // Quick dates typed at the end of a title, turned into a real "MM.DD" when the title is saved:
-// "t" (or "today"), "t+n" (n days from today), "tmr" (or "tomorrow"), a weekday "mon" … "sun", or "next mon" … "next sun",
+// "t" (or "today"), "t+n" (n days from today), "tmr" (or "tomorrow"), a weekday "mon" … "sun",
+// "next mon" … "next sun", or "<n>mon" … "<n>sun" (n weeks ahead, e.g. "1tue" = "next tue", "2tue" = week after next),
 // optionally followed by a time ("tmr 9:30"). A plain weekday is this week's, or next week's
-// if it has already gone by; "next" always means next week (Monday to Sunday).
-const QUICK_DUE_RE = /(^|\s)(today|tmr|tomorrow|t(?:\+\d{1,3})?|(?:next\s+)?(?:mon|tue|wed|thu|fri|sat|sun))(?:\s+(\d{1,2}):(\d{2}))?$/i;
+// if it has already gone by; "next" / "<n>" always counts whole Monday–Sunday weeks ahead.
+const QUICK_DUE_RE = /(^|\s)(today|tmr|tomorrow|t(?:\+\d{1,3})?|(?:next\s+|[1-9]\d*)?(?:mon|tue|wed|thu|fri|sat|sun))(?:\s+(\d{1,2}):(\d{2}))?$/i;
 
 // A time on its own at the end ("23:32", "9:30") means today at that time. After a written date
 // ("11.22 9:30") the date is kept and only the time is tidied up to "09:30".
@@ -299,9 +300,10 @@ export function expandQuickDue(text, now = new Date()) {
     else if (word.startsWith('t+')) offset = +word.slice(2);
     else if (word === 'tmr' || word === 'tomorrow') offset = 1;
     else {
-        const next = word.startsWith('next');
+        const weekPrefix = word.slice(0, -3).trim();
+        const weeks = weekPrefix === 'next' ? 1 : weekPrefix ? +weekPrefix : 0;
         offset = WEEKDAYS.indexOf(word.slice(-3)) - weekday(now);
-        if (next) offset += 7;
+        if (weeks > 0) offset += weeks * 7;
         else if (offset < 0) offset += 7;
     }
     let time = '';
@@ -311,6 +313,7 @@ export function expandQuickDue(text, now = new Date()) {
         time = ` ${pad2(hour)}:${pad2(minute)}`;
     }
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    if (Number.isNaN(d.getTime())) return text;
     return `${text.slice(0, m.index + m[1].length)}${pad2(d.getMonth() + 1)}.${pad2(d.getDate())}${time}`;
 }
 

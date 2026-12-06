@@ -34,9 +34,9 @@ const DUE_RE = /(^|\s)(\d{1,2})[-.](\d{1,2})(?:\s+(\d{1,2})[:：](\d{2}))?$/;
 const REPEAT_RE = /\s+(rd|rw|rm)$/i;
 
 // Quick dates typed at the end of a title, expanded to canonical "MM.DD" (or "MM.DD HH:MM") on save:
-// - English (MyMind): t, t+n, today, tmr, tomorrow, mon..sun, next mon..sun
+// - English (MyMind): t, t+n, today, tmr, tomorrow, mon..sun, next mon..sun, <n>mon..<n>sun (1tue = next tue)
 // - Chinese (after whitespace): 今天, 明天, 后天
-const QUICK_DUE_RE = /(^|\s)(today|tmr|tomorrow|t(?:\+\d{1,3})?|今天|明天|后天|(?:next\s+)?(?:mon|tue|wed|thu|fri|sat|sun))(?:\s+(\d{1,2})[:：](\d{2}))?$/i;
+const QUICK_DUE_RE = /(^|\s)(today|tmr|tomorrow|t(?:\+\d{1,3})?|今天|明天|后天|(?:next\s+|[1-9]\d*)?(?:mon|tue|wed|thu|fri|sat|sun))(?:\s+(\d{1,2})[:：](\d{2}))?$/i;
 
 // Trailing bare time ("23:32", "9:05", "23：32") without a date -> defaults to today ("MM.DD HH:MM").
 const TIME_ONLY_RE = /(^|\s)(\d{1,2})[:：](\d{2})$/;
@@ -100,9 +100,10 @@ export function expandQuickDue(text, now = new Date()) {
         else if (word === 'tmr' || word === 'tomorrow' || word === '明天') offset = 1;
         else if (word === '后天') offset = 2;
         else {
-            const next = word.startsWith('next');
+            const weekPrefix = word.slice(0, -3).trim();
+            const weeks = weekPrefix === 'next' ? 1 : weekPrefix ? +weekPrefix : 0;
             offset = WEEKDAYS.indexOf(word.slice(-3)) - weekday(now);
-            if (next) offset += 7;
+            if (weeks > 0) offset += weeks * 7;
             else if (offset < 0) offset += 7;
         }
         let time = '';
@@ -113,6 +114,7 @@ export function expandQuickDue(text, now = new Date()) {
             time = ` ${pad2(hour)}:${pad2(minute)}`;
         }
         const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+        if (Number.isNaN(d.getTime())) return trimmed;
         const prefix = trimmed.slice(0, qm.index + qm[1].length);
         return `${prefix}${pad2(d.getMonth() + 1)}.${pad2(d.getDate())}${time}`;
     }
