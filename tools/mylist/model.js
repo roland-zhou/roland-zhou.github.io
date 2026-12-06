@@ -41,6 +41,9 @@ const QUICK_DUE_RE = /(^|\s)(today|tmr|tomorrow|t(?:\+\d{1,3})?|今天|明天|�
 // Trailing bare time ("23:32", "9:05", "23：32") without a date -> defaults to today ("MM.DD HH:MM").
 const TIME_ONLY_RE = /(^|\s)(\d{1,2})[:：](\d{2})$/;
 
+// Relative trailing time from now ("+20min", "+20m", "+1h", "+1.5h", "+1h30m") -> now + offset ("MM.DD HH:MM").
+const RELATIVE_TIME_RE = /(^|\s)\+(?:(\d{1,3}(?:\.\d{1,2})?)h(?:rs?|ours?)?|(\d{1,3})h(?:rs?|ours?)?(\d{1,4})m(?:in(?:ute)?s?)?|(\d{1,4})m(?:in(?:ute)?s?)?)$/i;
+
 /**
  * Parse a trailing deadline from text.
  * Returns { index, month, day, hour, minute, timed, repeat? } or null.
@@ -135,6 +138,21 @@ export function expandQuickDue(text, now = new Date()) {
         if (hour <= 23 && minute <= 59) {
             const prefix = trimmed.slice(0, tm.index + tm[1].length);
             return `${prefix}${pad2(now.getMonth() + 1)}.${pad2(now.getDate())} ${pad2(hour)}:${pad2(minute)}`;
+        }
+    }
+
+    // Relative trailing time ("+20min", "+20m", "+1h", "+1.5h", "+1h30m") -> now + offset ("MM.DD HH:MM")
+    const rm = RELATIVE_TIME_RE.exec(trimmed);
+    if (rm) {
+        const totalMinutes = rm[2] !== undefined
+            ? Math.round(+rm[2] * 60)
+            : rm[3] !== undefined
+                ? +rm[3] * 60 + +rm[4]
+                : +rm[5];
+        if (totalMinutes > 0) {
+            const d = new Date(now.getTime() + totalMinutes * 60e3);
+            const prefix = trimmed.slice(0, rm.index + rm[1].length);
+            return `${prefix}${pad2(d.getMonth() + 1)}.${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
         }
     }
 

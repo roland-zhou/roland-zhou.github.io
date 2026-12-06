@@ -287,6 +287,9 @@ const QUICK_DUE_RE = /(^|\s)(today|tmr|tomorrow|t(?:\+\d{1,3})?|(?:next\s+)?(?:m
 // ("11.22 9:30") the date is kept and only the time is tidied up to "09:30".
 const QUICK_TIME_RE = /(^|\s)(?:(\d{2}[-.]\d{2})\s+)?(\d{1,2}):(\d{2})$/;
 
+// Relative trailing time from now ("+20min", "+20m", "+1h", "+1.5h", "+1h30m") -> now + offset ("MM.DD HH:MM").
+const RELATIVE_TIME_RE = /(^|\s)\+(?:(\d{1,3}(?:\.\d{1,2})?)h(?:rs?|ours?)?|(\d{1,3})h(?:rs?|ours?)?(\d{1,4})m(?:in(?:ute)?s?)?|(\d{1,4})m(?:in(?:ute)?s?)?)$/i;
+
 export function expandQuickDue(text, now = new Date()) {
     const m = QUICK_DUE_RE.exec(text);
     if (!m) return expandQuickTime(text, now);
@@ -313,13 +316,24 @@ export function expandQuickDue(text, now = new Date()) {
 
 function expandQuickTime(text, now) {
     const m = QUICK_TIME_RE.exec(text);
-    if (!m) return text;
-    const [hour, minute] = [+m[3], +m[4]];
-    if (hour > 23 || minute > 59) return text;
-    const date = m[2] ?? `${pad2(now.getMonth() + 1)}.${pad2(now.getDate())}`;
-    const result = `${text.slice(0, m.index + m[1].length)}${date} ${pad2(hour)}:${pad2(minute)}`;
-    // Leave it alone if the date part is not a real date (e.g. "13.45 10:00").
-    return parseDue(result) ? result : text;
+    if (m) {
+        const [hour, minute] = [+m[3], +m[4]];
+        if (hour > 23 || minute > 59) return text;
+        const date = m[2] ?? `${pad2(now.getMonth() + 1)}.${pad2(now.getDate())}`;
+        const result = `${text.slice(0, m.index + m[1].length)}${date} ${pad2(hour)}:${pad2(minute)}`;
+        // Leave it alone if the date part is not a real date (e.g. "13.45 10:00").
+        return parseDue(result) ? result : text;
+    }
+    const rm = RELATIVE_TIME_RE.exec(text);
+    if (!rm) return text;
+    const totalMinutes = rm[2] !== undefined
+        ? Math.round(+rm[2] * 60)
+        : rm[3] !== undefined
+            ? +rm[3] * 60 + +rm[4]
+            : +rm[5];
+    if (totalMinutes <= 0) return text;
+    const d = new Date(now.getTime() + totalMinutes * 60e3);
+    return `${text.slice(0, rm.index + rm[1].length)}${pad2(d.getMonth() + 1)}.${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 // A friendlier name for a date near now: 昨天 / 今天 / 明天, or a weekday last week ("上周五"),

@@ -11,7 +11,7 @@ import {
     dueDayLabel,
     dueStatus,
     isFutureDue,
-} from './model.js?v=5';
+} from './model.js?v=6';
 import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js?v=4';
 import {
     AI_SETTINGS_KEY,
@@ -21,7 +21,7 @@ import {
     exportAISettings,
     importAISettings,
     recognizeTasksFromImage,
-} from './ai.js?v=2';
+} from './ai.js?v=3';
 
 const store = new MyListStore();
 
