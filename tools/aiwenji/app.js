@@ -103,26 +103,126 @@ document.addEventListener('touchstart', (e) => {
     if (e.touches.length > 1) e.preventDefault();
 }, { passive: false });
 
+const MOBILE_BP = 640;
+let isKeyboardOpen = false;
+let lastViewportWidth = window.innerWidth;
+let baseViewportHeight = Math.max(
+    window.visualViewport ? window.visualViewport.height : 0,
+    window.innerHeight
+);
+let lastVvHeight = -1;
+let lastVvTop = -1;
+let vvSettleTimers = [];
+
+function isEditableElement(el) {
+    return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+}
+
+function clearVvSettleTimers() {
+    for (const id of vvSettleTimers) clearTimeout(id);
+    vvSettleTimers = [];
+}
+
 function syncViewport() {
-    const vv = window.visualViewport;
-    if (!vv || window.innerWidth >= 640) {
-        document.documentElement.style.setProperty('--vv-h', '100dvh');
-        document.documentElement.style.setProperty('--vv-top', '0px');
-        document.documentElement.classList.remove('kb-open');
+    if (window.innerWidth >= MOBILE_BP) {
+        isKeyboardOpen = false;
+        if (lastVvHeight !== -1) {
+            lastVvHeight = -1;
+            lastVvTop = -1;
+            document.documentElement.style.setProperty('--vv-h', '100dvh');
+            document.documentElement.style.setProperty('--vv-top', '0px');
+            document.documentElement.classList.remove('kb-open');
+        }
         return;
     }
-    const h = Math.round(vv.height);
-    const top = Math.max(0, Math.round(typeof vv.pageTop === 'number' ? vv.pageTop : (window.scrollY + vv.offsetTop)));
-    document.documentElement.style.setProperty('--vv-h', `${h}px`);
-    document.documentElement.style.setProperty('--vv-top', `${top}px`);
-    document.documentElement.classList.toggle('kb-open', window.innerHeight - h > 110);
+
+    const vv = window.visualViewport;
+    const h = Math.round(vv ? vv.height : window.innerHeight);
+    // vv.pageTop = window.scrollY + vv.offsetTop (document coordinate of visualViewport's top edge)
+    const rawTop = vv
+        ? (typeof vv.pageTop === 'number' ? vv.pageTop : (window.scrollY + vv.offsetTop))
+        : window.scrollY;
+    let top = Math.max(0, Math.round(rawTop));
+
+    // If the layout viewport already shrank to match visualViewport (e.g. iOS PWA,
+    // Android, or interactive-widget=resizes-content), clear any stray document scroll
+    if (window.scrollY > 0 && Math.abs(window.innerHeight - h) <= 12 && (!vv || Math.round(vv.offsetTop) === 0)) {
+        window.scrollTo(0, 0);
+        top = 0;
+    }
+
+    const editing = isEditableElement(document.activeElement);
+    if (Math.abs(window.innerWidth - lastViewportWidth) > 80) {
+        lastViewportWidth = window.innerWidth;
+        baseViewportHeight = Math.max(h, window.innerHeight);
+    } else {
+        const candidate = Math.max(h, window.innerHeight);
+        if (candidate > baseViewportHeight) {
+            baseViewportHeight = candidate;
+        }
+    }
+
+    const heightShrank = (baseViewportHeight - h > 110) || (window.innerHeight - h > 110);
+    const kbNow = heightShrank && (editing || isKeyboardOpen);
+    isKeyboardOpen = kbNow;
+
+    if (h !== lastVvHeight) {
+        lastVvHeight = h;
+        document.documentElement.style.setProperty('--vv-h', `${h}px`);
+    }
+    if (top !== lastVvTop) {
+        lastVvTop = top;
+        document.documentElement.style.setProperty('--vv-top', `${top}px`);
+    }
+    document.documentElement.classList.toggle('kb-open', kbNow);
+}
+
+function scheduleViewportSettle({ resetScrollIfBlurred = false } = {}) {
+    clearVvSettleTimers();
+    requestAnimationFrame(syncViewport);
+    for (const delay of [60, 160, 320, 520]) {
+        vvSettleTimers.push(setTimeout(() => {
+            if (resetScrollIfBlurred && !isEditableElement(document.activeElement) && window.scrollY !== 0) {
+                window.scrollTo(0, 0);
+            }
+            syncViewport();
+        }, delay));
+    }
 }
 
 if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', syncViewport);
+    window.visualViewport.addEventListener('resize', () => {
+        syncViewport();
+        if (isEditableElement(document.activeElement)) {
+            scheduleViewportSettle();
+        }
+    });
     window.visualViewport.addEventListener('scroll', syncViewport);
 }
+window.addEventListener('scroll', syncViewport, { passive: true });
 window.addEventListener('resize', syncViewport);
+window.addEventListener('orientationchange', () => {
+    setTimeout(() => {
+        lastViewportWidth = window.innerWidth;
+        baseViewportHeight = Math.max(
+            window.visualViewport ? window.visualViewport.height : 0,
+            window.innerHeight
+        );
+        syncViewport();
+    }, 180);
+});
+
+document.addEventListener('focusin', (e) => {
+    if (!isEditableElement(e.target)) return;
+    syncViewport();
+    scheduleViewportSettle();
+});
+
+document.addEventListener('focusout', (e) => {
+    if (!isEditableElement(e.target)) return;
+    scheduleViewportSettle({ resetScrollIfBlurred: true });
+});
+
 syncViewport();
 
 /* ---------- Utilities ---------- */

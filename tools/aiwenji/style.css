@@ -71,16 +71,28 @@
     box-sizing: border-box;
 }
 
-html, body {
+html {
     margin: 0;
     padding: 0;
+    width: 100%;
     height: 100%;
     background: var(--screen-bg);
     color: var(--ink);
     font: 15px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     -webkit-font-smoothing: antialiased;
     -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
     overscroll-behavior: none;
+}
+
+body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    min-height: 100%;
+    background: var(--screen-bg);
+    overscroll-behavior: none;
+    touch-action: pan-y;
 }
 
 .sprite {
@@ -113,16 +125,31 @@ a {
 
 /* ---------- App Shell ---------- */
 
+/* Anchored in document flow to the exact visualViewport rect on mobile
+   (avoids iOS Safari/PWA position:fixed keyboard drift & floating-gap bugs) */
 .app-shell {
-    position: fixed;
-    top: var(--vv-top);
+    position: absolute;
+    top: var(--vv-top, 0px);
     left: 0;
     right: 0;
-    height: var(--vv-h);
+    height: var(--vv-h, 100dvh);
     display: flex;
     flex-direction: column;
     background: var(--screen-bg);
     overflow: hidden;
+}
+
+@media (min-width: 640px) {
+    html, body {
+        height: 100%;
+        overflow: hidden;
+    }
+    .app-shell {
+        position: fixed;
+        inset: 0;
+        top: 0;
+        height: 100dvh;
+    }
 }
 
 .topbar {
@@ -169,7 +196,7 @@ a {
 }
 
 .kb-open .bottom-dock {
-    padding-bottom: 8px;
+    padding-bottom: 6px;
 }
 
 /* ---------- Top Navigation Pill & Flow Header ---------- */
@@ -1686,8 +1713,11 @@ a {
 
 .sheet-backdrop,
 .modal-backdrop {
-    position: fixed;
-    inset: 0;
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: var(--vv-top, 0px);
+    height: var(--vv-h, 100dvh);
     z-index: 60;
     background: rgba(15, 14, 12, 0.42);
     -webkit-backdrop-filter: blur(4px);
@@ -1710,7 +1740,7 @@ a {
 
 .sheet {
     width: min(640px, 100%);
-    max-height: 85dvh;
+    max-height: calc(var(--vv-h, 100dvh) - 16px);
     background: var(--screen-bg);
     border-radius: 24px 24px 0 0;
     border: 1px solid var(--line);
@@ -1722,6 +1752,13 @@ a {
 }
 
 @media (min-width: 640px) {
+    .sheet-backdrop,
+    .modal-backdrop {
+        position: fixed;
+        inset: 0;
+        top: 0;
+        height: auto;
+    }
     .sheet-backdrop {
         align-items: center;
         padding: 16px;
@@ -1759,6 +1796,10 @@ a {
 .quick-ask-footer {
     flex: none;
     padding: 8px 16px calc(env(safe-area-inset-bottom, 0px) + 12px);
+}
+
+.kb-open .quick-ask-footer {
+    padding-bottom: 6px;
 }
 
 .confirm-dialog {
