@@ -25,7 +25,7 @@ import {
     setApiToken,
     toDateStr,
     uid,
-} from './model.js?v=1';
+} from './model.js?v=2';
 import { CardSplitter, askAI, testAIConnection } from './ai.js?v=1';
 import { markdownPlainText, renderMarkdown } from './markdown.js?v=1';
 import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js?v=4';
@@ -33,6 +33,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js?v=4';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.1.1', note: '修复英文单词翻译偶尔未输出中文的问题' },
     { version: '1.1.0', note: '翻译更精简，只给译文，每个说法配一个例句' },
     { version: '1.0.1', note: '更新 DeepSeek 模型列表' },
     { version: '1.0.0', note: '首个公开版本' },
