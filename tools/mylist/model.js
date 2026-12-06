@@ -34,9 +34,9 @@ const DUE_RE = /(^|\s)(\d{1,2})[-.](\d{1,2})(?:\s+(\d{1,2})[:：](\d{2}))?$/;
 const REPEAT_RE = /\s+(rd|rw|rm)$/i;
 
 // Quick dates typed at the end of a title, expanded to canonical "MM.DD" (or "MM.DD HH:MM") on save:
-// - English (MyMind): today, tmr, tomorrow, mon..sun, next mon..sun
+// - English (MyMind): t, t+n, today, tmr, tomorrow, mon..sun, next mon..sun
 // - Chinese (after whitespace): 今天, 明天, 后天
-const QUICK_DUE_RE = /(^|\s)(today|tmr|tomorrow|今天|明天|后天|(?:next\s+)?(?:mon|tue|wed|thu|fri|sat|sun))(?:\s+(\d{1,2})[:：](\d{2}))?$/i;
+const QUICK_DUE_RE = /(^|\s)(today|tmr|tomorrow|t(?:\+\d{1,3})?|今天|明天|后天|(?:next\s+)?(?:mon|tue|wed|thu|fri|sat|sun))(?:\s+(\d{1,2})[:：](\d{2}))?$/i;
 
 // Trailing bare time ("23:32", "9:05", "23：32") without a date -> defaults to today ("MM.DD HH:MM").
 const TIME_ONLY_RE = /(^|\s)(\d{1,2})[:：](\d{2})$/;
@@ -92,7 +92,8 @@ export function expandQuickDue(text, now = new Date()) {
     if (qm) {
         const word = qm[2].toLowerCase();
         let offset;
-        if (word === 'today' || word === '今天') offset = 0;
+        if (word === 'today' || word === 't' || word === '今天') offset = 0;
+        else if (word.startsWith('t+')) offset = +word.slice(2);
         else if (word === 'tmr' || word === 'tomorrow' || word === '明天') offset = 1;
         else if (word === '后天') offset = 2;
         else {

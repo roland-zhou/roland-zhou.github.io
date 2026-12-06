@@ -278,10 +278,10 @@ const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
 const pad2 = n => String(n).padStart(2, '0');
 
 // Quick dates typed at the end of a title, turned into a real "MM.DD" when the title is saved:
-// "today", "tmr" (or "tomorrow"), a weekday "mon" … "sun", or "next mon" … "next sun",
+// "t" (or "today"), "t+n" (n days from today), "tmr" (or "tomorrow"), a weekday "mon" … "sun", or "next mon" … "next sun",
 // optionally followed by a time ("tmr 9:30"). A plain weekday is this week's, or next week's
 // if it has already gone by; "next" always means next week (Monday to Sunday).
-const QUICK_DUE_RE = /(^|\s)(today|tmr|tomorrow|(?:next\s+)?(?:mon|tue|wed|thu|fri|sat|sun))(?:\s+(\d{1,2}):(\d{2}))?$/i;
+const QUICK_DUE_RE = /(^|\s)(today|tmr|tomorrow|t(?:\+\d{1,3})?|(?:next\s+)?(?:mon|tue|wed|thu|fri|sat|sun))(?:\s+(\d{1,2}):(\d{2}))?$/i;
 
 // A time on its own at the end ("23:32", "9:30") means today at that time. After a written date
 // ("11.22 9:30") the date is kept and only the time is tidied up to "09:30".
@@ -292,7 +292,8 @@ export function expandQuickDue(text, now = new Date()) {
     if (!m) return expandQuickTime(text, now);
     const word = m[2].toLowerCase();
     let offset;
-    if (word === 'today') offset = 0;
+    if (word === 'today' || word === 't') offset = 0;
+    else if (word.startsWith('t+')) offset = +word.slice(2);
     else if (word === 'tmr' || word === 'tomorrow') offset = 1;
     else {
         const next = word.startsWith('next');

@@ -2,12 +2,13 @@ import {
     MAX_RUN_LEVEL, PALETTE_SIZE, buildIndex, cloneNode, compareVersions, computeLayout, countNodes, createMap, createNode,
     dueDate, dueDayLabel, dueStatus, expandQuickDue, exportOPML, highlightPrefix, importOPML, isValidMap, isValidNode, mergeMindStates, nextColor, nextWaitSince, nodesToPlainText, parseDue, parseHighlight, sampleMap, subtreeIds,
     visibleChildren, waitDuration, waitPrefix, waitShort,
-} from './model.js';
+} from './model.js?v=1.5.1';
 import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.5.1', note: '快捷日期新增 t（今天）与 t+n（n 天后）简写' },
     { version: '1.5.0', note: '新增超级专注模式（⇧⌥F），仅单独提取并展示高亮节点' },
     { version: '1.4.1', note: '专注模式下，今日到期与超期节点的子节点不再低亮' },
     { version: '1.4.0', note: '新增可与专注模式同时开启的到期高亮' },
@@ -2323,7 +2324,7 @@ function renderHelp() {
         ['专注模式', '⌥ F'],
         ['超级专注模式', '⇧ ⌥ F'],
         ['截止日期（标题末尾）', '11.20 / 11-20 / 11.20 23:00'],
-        ['快捷日期（保存时转成日期）', 'today / tmr / sun / next mon / 23:32'],
+        ['快捷日期（保存时转成日期）', 't / t+3 / today / tmr / sun / next mon / 23:32'],
         ['等待中（标题开头）', '=== QA testing'],
         ['执行中（绿色子树 4 级高亮）', '> / >> / >>> / >>>> 写周报'],
         ['重要标记（红色子树 4 级高亮）', '! / !! / !!! / !!!! 线上故障'],
