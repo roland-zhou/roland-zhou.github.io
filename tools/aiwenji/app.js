@@ -20,12 +20,13 @@ import {
     isCardNew,
     loadAskDraft,
     mergeAiwenjiStates,
+    pruneAskConversations,
     resolveModel,
     saveAskDraft,
     setApiToken,
     toDateStr,
     uid,
-} from './model.js?v=2';
+} from './model.js?v=3';
 import { CardSplitter, askAI, testAIConnection } from './ai.js?v=1';
 import { markdownPlainText, renderMarkdown } from './markdown.js?v=1';
 import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js?v=4';
@@ -33,6 +34,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js?v=4';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.2.0', note: '问答页超过 12 小时的缓存卡片会自动清理' },
     { version: '1.1.1', note: '修复英文单词翻译偶尔未输出中文的问题' },
     { version: '1.1.0', note: '翻译更精简，只给译文，每个说法配一个例句' },
     { version: '1.0.1', note: '更新 DeepSeek 模型列表' },
@@ -349,6 +351,29 @@ function persistDraft() {
     saveAskDraft(askDraft);
 }
 
+function pruneExpiredAskDraft({ renderIfChanged = true, skipIfTyping = false } = {}) {
+    if (!askDraft.conversations.length) return false;
+    if (skipIfTyping && currentTab === 'ask' && !subview && isEditableElement(document.activeElement)) {
+        return false;
+    }
+    const preserveIds = new Set();
+    if (sendingConversationID) preserveIds.add(sendingConversationID);
+    if (splittingConversationID) preserveIds.add(splittingConversationID);
+    if (inlineEditTarget?.convId) preserveIds.add(inlineEditTarget.convId);
+
+    const { conversations, removedCount } = pruneAskConversations(askDraft.conversations, {
+        preserveIds,
+    });
+    if (removedCount === 0) return false;
+
+    askDraft.conversations = conversations;
+    persistDraft();
+    if (renderIfChanged && currentTab === 'ask' && !subview) {
+        render();
+    }
+    return true;
+}
+
 function syncSavedCardToDraft(cardId, front, back) {
     let changed = false;
     for (const conv of askDraft.conversations) {
@@ -483,6 +508,9 @@ function switchTab(tab) {
     inlineEditTarget = null;
     quickAskState = null;
     quickAskSheet.hidden = true;
+    if (tab === 'ask') {
+        pruneExpiredAskDraft({ renderIfChanged: false });
+    }
     render();
     mainViewEl.scrollTop = 0;
 }
@@ -500,6 +528,9 @@ function exitCardEditor() {
     quickAskState = null;
     quickAskSheet.hidden = true;
     subview = ret;
+    if (!subview && currentTab === 'ask') {
+        pruneExpiredAskDraft({ renderIfChanged: false });
+    }
     render();
 }
 
@@ -526,11 +557,14 @@ async function handleAskSubmit({ instruction = null, frontSuffix = null } = {}) 
     const text = (askDraft.input || '').trim();
     if (!text || sendingConversationID) return;
 
+    pruneExpiredAskDraft({ renderIfChanged: false });
+
     const convId = uid();
     const userDisplay = applyFrontSuffix(text, frontSuffix) || text;
     const splitSuffix = frontSuffix?.appliesToSplitCards ? (frontSuffix.text || '') : '';
     const conv = {
         id: convId,
+        createdAt: Date.now(),
         messages: [{ id: uid(), role: 'user', content: userDisplay }],
         mainSavedCardID: null,
         splitCardSuffix: splitSuffix,
@@ -2271,7 +2305,7 @@ function handleQueryEntry() {
     }
 }
 
-/* ---------- Midnight Rollover Check ---------- */
+/* ---------- Midnight Rollover & Ask Draft Expiration Check ---------- */
 
 let lastDay = toDateStr();
 setInterval(() => {
@@ -2280,7 +2314,18 @@ setInterval(() => {
         lastDay = today;
         if (currentTab === 'review') render();
     }
+    pruneExpiredAskDraft({ skipIfTyping: true });
 }, 60000);
+
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+        pruneExpiredAskDraft({ skipIfTyping: true });
+    }
+});
+
+window.addEventListener('focus', () => {
+    pruneExpiredAskDraft({ skipIfTyping: true });
+});
 
 /* ---------- Version Update Toast (Follows MyMind) ---------- */
 

@@ -10,8 +10,10 @@ export const VERSION_KEY = 'aiwenji:v1:version';
 
 export const MAX_QUICK_ACTIONS = 10;
 export const DEFAULT_DECK = 'default';
+const HOUR_MS = 36e5;
 const DAY_MS = 864e5;
 const TOMBSTONE_TTL = 90 * DAY_MS;
+export const ASK_DRAFT_TTL_MS = 12 * HOUR_MS;
 
 export function uid() {
     if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
@@ -739,35 +741,71 @@ export function importApiTokens(raw) {
 
 /* ---------- Ask Draft Store (Local-only Workbench, Not Synced) ---------- */
 
-export function loadAskDraft() {
+export function pruneAskConversations(
+    conversations,
+    { nowTs = Date.now(), ttlMs = ASK_DRAFT_TTL_MS, preserveIds = null } = {}
+) {
+    if (!Array.isArray(conversations) || !conversations.length) {
+        return { conversations: [], removedCount: 0 };
+    }
+    const kept = [];
+    let removedCount = 0;
+    for (const conv of conversations) {
+        if (preserveIds?.has(conv?.id)) {
+            kept.push(conv);
+            continue;
+        }
+        const createdAt = toTimestamp(conv?.createdAt, 0);
+        if (createdAt > 0 && nowTs - createdAt >= ttlMs) {
+            removedCount += 1;
+            continue;
+        }
+        kept.push(conv);
+    }
+    return { conversations: kept, removedCount };
+}
+
+export function loadAskDraft(nowTs = Date.now()) {
     try {
         const raw = localStorage.getItem(DRAFT_KEY);
         if (!raw) return { input: '', conversations: [] };
         const parsed = JSON.parse(raw);
         const input = typeof parsed?.input === 'string' ? parsed.input : '';
-        const conversations = Array.isArray(parsed?.conversations)
-            ? parsed.conversations.map(c => ({
-                id: typeof c?.id === 'string' && c.id ? c.id : uid(),
-                messages: Array.isArray(c?.messages)
-                    ? c.messages.map(m => ({
-                        id: typeof m?.id === 'string' && m.id ? m.id : uid(),
-                        role: m?.role === 'assistant' ? 'assistant' : 'user',
-                        content: typeof m?.content === 'string' ? m.content : '',
-                    }))
-                    : [],
-                mainSavedCardID: typeof c?.mainSavedCardID === 'string' ? c.mainSavedCardID : null,
-                splitCardSuffix: typeof c?.splitCardSuffix === 'string' ? c.splitCardSuffix : '',
-                candidateCards: Array.isArray(c?.candidateCards)
-                    ? c.candidateCards.map(cd => ({
-                        id: typeof cd?.id === 'string' && cd.id ? cd.id : uid(),
-                        front: typeof cd?.front === 'string' ? cd.front : '',
-                        back: typeof cd?.back === 'string' ? cd.back : '',
-                        savedCardID: typeof cd?.savedCardID === 'string' ? cd.savedCardID : null,
-                    }))
-                    : [],
-            }))
+        let needsSave = false;
+        const normalized = Array.isArray(parsed?.conversations)
+            ? parsed.conversations.map(c => {
+                const parsedCreatedAt = toTimestamp(c?.createdAt, 0);
+                const createdAt = parsedCreatedAt > 0 ? parsedCreatedAt : nowTs;
+                if (parsedCreatedAt <= 0) needsSave = true;
+                return {
+                    id: typeof c?.id === 'string' && c.id ? c.id : uid(),
+                    createdAt,
+                    messages: Array.isArray(c?.messages)
+                        ? c.messages.map(m => ({
+                            id: typeof m?.id === 'string' && m.id ? m.id : uid(),
+                            role: m?.role === 'assistant' ? 'assistant' : 'user',
+                            content: typeof m?.content === 'string' ? m.content : '',
+                        }))
+                        : [],
+                    mainSavedCardID: typeof c?.mainSavedCardID === 'string' ? c.mainSavedCardID : null,
+                    splitCardSuffix: typeof c?.splitCardSuffix === 'string' ? c.splitCardSuffix : '',
+                    candidateCards: Array.isArray(c?.candidateCards)
+                        ? c.candidateCards.map(cd => ({
+                            id: typeof cd?.id === 'string' && cd.id ? cd.id : uid(),
+                            front: typeof cd?.front === 'string' ? cd.front : '',
+                            back: typeof cd?.back === 'string' ? cd.back : '',
+                            savedCardID: typeof cd?.savedCardID === 'string' ? cd.savedCardID : null,
+                        }))
+                        : [],
+                };
+            })
             : [];
-        return { input, conversations };
+        const { conversations, removedCount } = pruneAskConversations(normalized, { nowTs });
+        const draft = { input, conversations };
+        if (removedCount > 0 || needsSave) {
+            saveAskDraft(draft);
+        }
+        return draft;
     } catch {
         return { input: '', conversations: [] };
     }
