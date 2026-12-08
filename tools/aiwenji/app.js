@@ -84,6 +84,7 @@ const $ = (sel) => document.querySelector(sel);
 const topbarEl = $('#topbar');
 const mainViewEl = $('#main-view');
 const bottomDockEl = $('#bottom-dock');
+const quickAskFabEl = $('#btn-open-quick-ask');
 const quickAskSheet = $('#quick-ask-sheet');
 const quickAskBody = $('#quick-ask-body');
 const quickAskFooter = $('#quick-ask-footer');
@@ -794,6 +795,7 @@ function closeQuickAskModal() {
     quickAskSheet.hidden = true;
 }
 
+quickAskFabEl.addEventListener('click', openQuickAskModal);
 btnCloseQuickAsk.addEventListener('click', closeQuickAskModal);
 quickAskSheet.addEventListener('click', (e) => {
     if (e.target === quickAskSheet) closeQuickAskModal();
@@ -1604,9 +1606,6 @@ function renderCardEditor(cardId) {
             </div>
             <div style="height: 60px;"></div>
         </div>
-        <button type="button" class="quick-ask-fab" id="btn-open-quick-ask">
-            <svg><use href="#i-spark"/></svg>问 AI
-        </button>
     `;
 
     const frontEl = $('#editor-front');
@@ -1620,7 +1619,6 @@ function renderCardEditor(cardId) {
     frontEl.addEventListener('input', syncSaveBtn);
 
     $('#btn-card-cancel').addEventListener('click', exitCardEditor);
-    $('#btn-open-quick-ask').addEventListener('click', openQuickAskModal);
 
     saveBtn.addEventListener('click', () => {
         const front = frontEl.value.trim();
@@ -2104,6 +2102,7 @@ function renderSplitPromptEditor() {
 /* ---------- Master Render ---------- */
 
 function render() {
+    quickAskFabEl.hidden = subview?.type !== 'cardEditor';
     if (subview) {
         switch (subview.type) {
             case 'cardList':
