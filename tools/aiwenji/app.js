@@ -26,7 +26,7 @@ import {
     setApiToken,
     toDateStr,
     uid,
-} from './model.js?v=3';
+} from './model.js?v=4';
 import { CardSplitter, askAI, testAIConnection } from './ai.js?v=1';
 import { markdownPlainText, renderMarkdown } from './markdown.js?v=1';
 import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js?v=4';
@@ -34,6 +34,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js?v=4';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.2.1', note: '单词和短语默认翻译附带例句' },
     { version: '1.2.0', note: '问答页超过 12 小时的缓存卡片会自动清理' },
     { version: '1.1.1', note: '修复英文单词翻译偶尔未输出中文的问题' },
     { version: '1.1.0', note: '翻译更精简，只给译文，每个说法配一个例句' },
