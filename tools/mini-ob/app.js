@@ -35,6 +35,7 @@ import {
 } from './sync.js';
 
 const RELEASES = [
+    { version: '1.2.0', note: '左侧文件树支持自定义右键菜单：笔记支持重命名/移动、创建副本、复制双链、导出 .md 与删除；文件夹与空白处支持新建、重命名、展开折叠与删除' },
     { version: '1.1.2', note: '修复单人连续编辑笔记时因内存版本未更新导致同步误生成冲突副本的问题' },
     { version: '1.1.1', note: '修复行内代码与代码块内误触发双链补全弹窗，以及移动光标时弹出补全菜单吞掉上下方向键的问题' },
     { version: '1.1.0', note: '升级为 Obsidian 风格实时预览（Live Preview）inline 编辑与渲染，移除分栏模式，保留独立阅读模式' },
@@ -164,6 +165,14 @@ const els = {
     confirmDesc: $('confirm-desc'),
     confirmCancel: $('confirm-cancel'),
     confirmOk: $('confirm-ok'),
+    promptModal: $('prompt-modal'),
+    promptForm: $('prompt-form'),
+    promptTitle: $('prompt-title'),
+    promptDesc: $('prompt-desc'),
+    promptInput: $('prompt-input'),
+    promptCancel: $('prompt-cancel'),
+    promptOk: $('prompt-ok'),
+    contextMenu: $('context-menu'),
     toast: $('toast'),
     toastMsg: $('toast-msg'),
     imageFileInput: $('image-file-input'),
@@ -189,6 +198,7 @@ function showToast(msg, kind = 'info', duration = 2800) {
 
 let confirmResolver = null;
 function askConfirm({ title, desc, okText = '确认', danger = true }) {
+    closeContextMenu();
     els.confirmTitle.textContent = title;
     els.confirmDesc.textContent = desc;
     els.confirmOk.textContent = okText;
@@ -204,6 +214,84 @@ function resolveConfirm(val) {
     const r = confirmResolver;
     confirmResolver = null;
     if (r) r(val);
+}
+
+let promptResolver = null;
+function askPrompt({ title, desc = '', value = '', placeholder = '', okText = '确认', selectStart = null, selectEnd = null }) {
+    closeContextMenu();
+    els.promptTitle.textContent = title;
+    els.promptDesc.textContent = desc;
+    els.promptDesc.hidden = !desc;
+    els.promptInput.value = value;
+    els.promptInput.placeholder = placeholder;
+    els.promptOk.textContent = okText;
+    els.promptModal.hidden = false;
+    requestAnimationFrame(() => {
+        els.promptInput.focus();
+        if (selectStart !== null && selectEnd !== null) {
+            els.promptInput.setSelectionRange(selectStart, selectEnd);
+        } else {
+            els.promptInput.select();
+        }
+    });
+    return new Promise(resolve => {
+        promptResolver = resolve;
+    });
+}
+
+function resolvePrompt(val) {
+    els.promptModal.hidden = true;
+    const r = promptResolver;
+    promptResolver = null;
+    if (r) r(val);
+}
+
+let ctxMenuState = null;
+
+function closeContextMenu() {
+    if (ctxMenuState?.anchorEl) {
+        ctxMenuState.anchorEl.classList.remove('is-context-open');
+    }
+    ctxMenuState = null;
+    if (els.contextMenu) {
+        els.contextMenu.hidden = true;
+        els.contextMenu.innerHTML = '';
+    }
+}
+
+function openContextMenu(clientX, clientY, items, anchorEl = null) {
+    closeContextMenu();
+    const validItems = (items || []).filter(Boolean);
+    if (!validItems.length) return;
+
+    if (anchorEl) anchorEl.classList.add('is-context-open');
+
+    const actionItems = [];
+    els.contextMenu.innerHTML = validItems.map((item) => {
+        if (item.type === 'sep') {
+            return '<div class="context-menu-sep" role="separator"></div>';
+        }
+        const idx = actionItems.length;
+        actionItems.push(item);
+        const cls = item.danger ? 'context-menu-item is-danger' : 'context-menu-item';
+        const iconHtml = item.icon ? `<svg><use href="${item.icon}"/></svg>` : '';
+        return `<button type="button" class="${cls}" role="menuitem" data-ctx-idx="${idx}">${iconHtml}<span>${escapeHtml(item.label)}</span></button>`;
+    }).join('');
+
+    ctxMenuState = { actionItems, anchorEl };
+    els.contextMenu.style.visibility = 'hidden';
+    els.contextMenu.hidden = false;
+
+    const rect = els.contextMenu.getBoundingClientRect();
+    const pad = 8;
+    const maxX = Math.max(pad, window.innerWidth - rect.width - pad);
+    const maxY = Math.max(pad, window.innerHeight - rect.height - pad);
+    const left = Math.max(pad, Math.min(clientX, maxX));
+    const top = Math.max(pad, Math.min(clientY, maxY));
+
+    els.contextMenu.style.left = `${Math.round(left)}px`;
+    els.contextMenu.style.top = `${Math.round(top)}px`;
+    els.contextMenu.style.visibility = '';
 }
 
 function formatBytes(bytes) {
@@ -519,6 +607,35 @@ function makeUniquePath(desiredPath, excludeNoteId = null) {
     return `${stem} ${idx}.md`;
 }
 
+function normalizeFolderPath(raw) {
+    return String(raw || '')
+        .replace(/\\/g, '/')
+        .replace(/[\x00-\x1f\x7f]/g, '')
+        .split('/')
+        .map(p => p.trim().replace(/[<>:"|?*]/g, ''))
+        .filter(p => p && p !== '.' && p !== '..')
+        .join('/');
+}
+
+function expandFoldersForPath(notePath) {
+    const folder = noteFolder(notePath);
+    if (!folder) return;
+    const segments = folder.split('/');
+    let nextCollapsed = null;
+    let acc = '';
+    for (const seg of segments) {
+        acc = acc ? `${acc}/${seg}` : seg;
+        const key = `${activeVaultId}/${acc}`;
+        if (settings.collapsedFolders?.[key]) {
+            if (!nextCollapsed) nextCollapsed = { ...(settings.collapsedFolders || {}) };
+            delete nextCollapsed[key];
+        }
+    }
+    if (nextCollapsed) {
+        saveSettingsPatch({ collapsedFolders: nextCollapsed });
+    }
+}
+
 async function createNote(rawName = '', initialContent = null) {
     await flushPendingSave();
     const baseName = rawName.trim() || `未命名笔记`;
@@ -545,6 +662,7 @@ async function createNote(rawName = '', initialContent = null) {
     await db.putNote(note);
     vaultNotes.push(note);
     linkIndex = buildLinkIndex(vaultNotes);
+    expandFoldersForPath(path);
     sync?.markDirty();
 
     await selectNote(note.id, { recordHistory: true, focusEditor: true });
@@ -568,34 +686,40 @@ async function openOrCreateByTarget(target) {
     showToast(`已创建笔记「${noteDisplayName(created.path)}」`);
 }
 
-async function renameActiveNote(rawInput) {
-    const note = getActiveNote();
-    if (!note) return;
+async function renameNoteById(noteId, rawInput, { isFullPath = false } = {}) {
+    const initialNote = vaultNotes.find(n => n.id === noteId);
+    if (!initialNote) return false;
 
     const trimmed = String(rawInput || '').trim();
     if (!trimmed) {
-        renderTitleBar(note);
-        return;
+        if (initialNote.id === activeNoteId) renderTitleBar(initialNote);
+        return false;
     }
 
-    // If user didn't include a slash, keep the existing folder prefix
-    const folder = noteFolder(note.path);
-    const candidate = trimmed.includes('/') ? trimmed : (folder ? `${folder}/${trimmed}` : trimmed);
+    // If not full-path mode and user didn't include a slash, keep the existing folder prefix
+    const folder = noteFolder(initialNote.path);
+    const candidate = isFullPath
+        ? trimmed
+        : (trimmed.includes('/') ? trimmed : (folder ? `${folder}/${trimmed}` : trimmed));
     const nextPath = normalizeNotePath(candidate);
 
-    if (nextPath === note.path) {
-        renderTitleBar(note);
-        return;
+    if (nextPath === initialNote.path) {
+        if (initialNote.id === activeNoteId) renderTitleBar(initialNote);
+        return false;
     }
 
     const collision = vaultNotes.find(
-        n => n.id !== note.id && n.path.toLowerCase() === nextPath.toLowerCase()
+        n => n.id !== initialNote.id && n.path.toLowerCase() === nextPath.toLowerCase()
     );
     if (collision) {
         showToast(`已存在同名笔记「${notePathWithoutExt(nextPath)}」`, 'warn');
-        renderTitleBar(note);
-        return;
+        if (initialNote.id === activeNoteId) renderTitleBar(initialNote);
+        return false;
     }
+
+    await flushPendingSave();
+    const note = vaultNotes.find(n => n.id === noteId);
+    if (!note) return false;
 
     const oldPath = note.path;
     const now = Date.now();
@@ -608,6 +732,7 @@ async function renameActiveNote(rawInput) {
         patch: { path: nextPath, updatedAt: now, dirty: true },
     }];
     let updatedLinksCount = 0;
+    let activeContentChanged = false;
 
     // Auto-update [[wikilinks]] in all notes of the same vault
     for (const other of vaultNotes) {
@@ -628,6 +753,7 @@ async function renameActiveNote(rawInput) {
                 },
             });
             updatedLinksCount++;
+            if (other.id === activeNoteId) activeContentChanged = true;
         }
     }
 
@@ -637,22 +763,119 @@ async function renameActiveNote(rawInput) {
         const s = savedById.get(item.id);
         if (s) Object.assign(item, s);
     }
+    expandFoldersForPath(nextPath);
     linkIndex = buildLinkIndex(vaultNotes);
     sync?.markDirty();
 
+    const activeNote = getActiveNote();
     renderSidebarTree();
-    renderTitleBar(note);
-    editor?.refreshRendered();
-    renderPreview();
-    renderLinksDock();
+    if (activeNote) {
+        if (note.id === activeNoteId) renderTitleBar(note);
+        if (activeContentChanged && editor) {
+            editor.setValue(activeNote.content, { preserveSelection: true, resetHistory: false });
+            updateNoteMetaStat(activeNote.content);
+        } else {
+            editor?.refreshRendered();
+        }
+        renderPreview();
+        renderLinksDock();
+    }
 
     if (updatedLinksCount > 0) {
         showToast(`已重命名并自动更新 ${updatedLinksCount} 篇笔记中的双链`);
+    } else if (isFullPath) {
+        showToast(`已重命名为「${notePathWithoutExt(nextPath)}」`);
+    }
+    return true;
+}
+
+async function renameActiveNote(rawInput) {
+    if (!activeNoteId) return;
+    await renameNoteById(activeNoteId, rawInput, { isFullPath: false });
+}
+
+async function promptRenameNote(noteId) {
+    const note = vaultNotes.find(n => n.id === noteId);
+    if (!note) return;
+    const current = notePathWithoutExt(note.path);
+    const lastSlash = current.lastIndexOf('/');
+    const next = await askPrompt({
+        title: '重命名 / 移动笔记',
+        desc: '输入新名称；包含「/」可移动到指定目录（如 文件夹/笔记名），双链会自动更新。',
+        value: current,
+        placeholder: '例如：项目/想法收件箱',
+        okText: '保存',
+        selectStart: lastSlash >= 0 ? lastSlash + 1 : 0,
+        selectEnd: current.length,
+    });
+    if (next === null) return;
+    await renameNoteById(noteId, next, { isFullPath: true });
+}
+
+async function duplicateNoteById(noteId) {
+    await flushPendingSave();
+    const note = vaultNotes.find(n => n.id === noteId);
+    if (!note) return;
+    const path = makeUniquePath(`${notePathWithoutExt(note.path)} 副本`);
+    const now = Date.now();
+    const copy = {
+        id: uid(),
+        vaultId: activeVaultId,
+        path,
+        content: note.content,
+        contentHash: await sha256Hex(note.content),
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        remoteVersion: 0,
+        baseContent: null,
+        basePath: null,
+        baseDeletedAt: null,
+        dirty: true,
+    };
+    await db.putNote(copy);
+    vaultNotes.push(copy);
+    linkIndex = buildLinkIndex(vaultNotes);
+    expandFoldersForPath(path);
+    sync?.markDirty();
+    await selectNote(copy.id, { recordHistory: true });
+    showToast(`已创建副本「${noteDisplayName(copy.path)}」`);
+}
+
+async function copyNoteWikilink(noteId) {
+    const note = vaultNotes.find(n => n.id === noteId);
+    if (!note) return;
+    const display = noteDisplayName(note.path);
+    const hasDuplicateName = vaultNotes.some(
+        n => n.id !== note.id && noteDisplayName(n.path).toLowerCase() === display.toLowerCase()
+    );
+    const target = hasDuplicateName ? notePathWithoutExt(note.path) : display;
+    const snippet = `[[${target}]]`;
+    try {
+        await navigator.clipboard.writeText(snippet);
+        showToast(`已复制双链 ${snippet}`);
+    } catch {
+        showToast('复制失败，请检查剪贴板权限', 'error');
     }
 }
 
-async function deleteActiveNote() {
-    const note = getActiveNote();
+async function exportNoteMarkdown(noteId) {
+    await flushPendingSave();
+    const note = vaultNotes.find(n => n.id === noteId);
+    if (!note) return;
+    const filename = `${noteDisplayName(note.path)}.md`;
+    const blob = new Blob([note.content], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`已导出「${filename}」`);
+}
+
+async function deleteNoteById(noteId) {
+    const note = vaultNotes.find(n => n.id === noteId);
     if (!note) return;
     const ok = await askConfirm({
         title: `删除「${noteDisplayName(note.path)}」？`,
@@ -663,25 +886,269 @@ async function deleteActiveNote() {
     if (!ok) return;
 
     await flushPendingSave();
+    const target = vaultNotes.find(n => n.id === noteId);
+    if (!target) return;
+    const deletingActive = target.id === activeNoteId;
     const now = Date.now();
-    note.deletedAt = now;
-    note.updatedAt = now;
-    note.dirty = true;
-    await db.patchNote(note.id, { deletedAt: now, updatedAt: now, dirty: true });
+    target.deletedAt = now;
+    target.updatedAt = now;
+    target.dirty = true;
+    await db.patchNote(target.id, { deletedAt: now, updatedAt: now, dirty: true });
 
-    vaultNotes = vaultNotes.filter(n => n.id !== note.id);
-    pendingConflictMap.delete(note.id);
+    vaultNotes = vaultNotes.filter(n => n.id !== target.id);
+    pendingConflictMap.delete(target.id);
     linkIndex = buildLinkIndex(vaultNotes);
     sync?.markDirty();
 
-    const next = vaultNotes.sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    activeNoteId = next ? next.id : '';
-    settings.activeNoteByVault = { ...settings.activeNoteByVault, [activeVaultId]: activeNoteId };
-    writeSettings(settings);
-
-    renderSidebarTree();
-    renderActiveNote();
+    if (deletingActive) {
+        const next = [...vaultNotes].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+        activeNoteId = next ? next.id : '';
+        settings.activeNoteByVault = { ...settings.activeNoteByVault, [activeVaultId]: activeNoteId };
+        writeSettings(settings);
+        renderSidebarTree();
+        renderActiveNote();
+    } else {
+        renderSidebarTree();
+        editor?.refreshRendered();
+        renderPreview();
+        renderLinksDock();
+    }
+    updateNavButtons();
     showToast('笔记已删除');
+}
+
+async function deleteActiveNote() {
+    if (!activeNoteId) return;
+    await deleteNoteById(activeNoteId);
+}
+
+function getNotesInFolder(folderPath) {
+    const prefix = `${folderPath}/`;
+    return vaultNotes.filter(n => {
+        const f = noteFolder(n.path);
+        return f === folderPath || f.startsWith(prefix);
+    });
+}
+
+function collectAllFolderPaths() {
+    const set = new Set();
+    for (const n of vaultNotes) {
+        const folder = noteFolder(n.path);
+        if (!folder) continue;
+        const parts = folder.split('/');
+        let acc = '';
+        for (const part of parts) {
+            acc = acc ? `${acc}/${part}` : part;
+            set.add(acc);
+        }
+    }
+    return [...set];
+}
+
+function setAllFoldersCollapsed(collapsed) {
+    const folders = collectAllFolderPaths();
+    if (!folders.length) return;
+    const next = { ...(settings.collapsedFolders || {}) };
+    for (const folder of folders) {
+        const key = `${activeVaultId}/${folder}`;
+        if (collapsed) next[key] = true;
+        else delete next[key];
+    }
+    saveSettingsPatch({ collapsedFolders: next });
+    renderSidebarTree();
+}
+
+async function promptRenameFolder(oldFolderPath) {
+    const targets = getNotesInFolder(oldFolderPath);
+    if (!targets.length) return;
+    const lastSlash = oldFolderPath.lastIndexOf('/');
+    const rawNext = await askPrompt({
+        title: '重命名文件夹',
+        desc: `将同步更新该文件夹下 ${targets.length} 篇笔记的路径与相关双链。`,
+        value: oldFolderPath,
+        placeholder: '例如：工作/项目',
+        okText: '重命名',
+        selectStart: lastSlash >= 0 ? lastSlash + 1 : 0,
+        selectEnd: oldFolderPath.length,
+    });
+    if (rawNext === null) return;
+    const nextFolder = normalizeFolderPath(rawNext);
+    if (!nextFolder) {
+        showToast('文件夹名称无效', 'warn');
+        return;
+    }
+    if (nextFolder === oldFolderPath) return;
+
+    await flushPendingSave();
+    const currentTargets = getNotesInFolder(oldFolderPath);
+    if (!currentTargets.length) return;
+
+    const targetIds = new Set(currentTargets.map(n => n.id));
+    const existingLower = new Set(
+        vaultNotes
+            .filter(n => !targetIds.has(n.id))
+            .map(n => n.path.toLowerCase())
+    );
+
+    const moves = [];
+    for (const note of currentTargets) {
+        const rel = note.path.slice(oldFolderPath.length + 1);
+        const nextPath = normalizeNotePath(`${nextFolder}/${rel}`);
+        const nextLower = nextPath.toLowerCase();
+        if (existingLower.has(nextLower)) {
+            showToast(`目标目录已存在同名笔记「${notePathWithoutExt(nextPath)}」`, 'warn');
+            return;
+        }
+        existingLower.add(nextLower);
+        moves.push({ note, oldPath: note.path, nextPath });
+    }
+
+    const now = Date.now();
+    const patchMap = new Map();
+    const mergePatch = (id, partial) => {
+        patchMap.set(id, { ...(patchMap.get(id) || {}), ...partial });
+    };
+
+    for (const { note, nextPath } of moves) {
+        note.path = nextPath;
+        note.updatedAt = now;
+        note.dirty = true;
+        mergePatch(note.id, { path: nextPath, updatedAt: now, dirty: true });
+    }
+
+    let updatedLinksCount = 0;
+    let activeContentChanged = false;
+    for (const other of vaultNotes) {
+        let content = other.content;
+        let changed = false;
+        for (const { note, oldPath, nextPath } of moves) {
+            if (other.id === note.id) continue;
+            const rewritten = rewriteWikilinksOnRename(content, oldPath, nextPath);
+            if (rewritten.changed) {
+                content = rewritten.content;
+                changed = true;
+            }
+        }
+        if (changed) {
+            other.content = content;
+            other.contentHash = await sha256Hex(content);
+            other.updatedAt = now;
+            other.dirty = true;
+            mergePatch(other.id, {
+                content: other.content,
+                contentHash: other.contentHash,
+                updatedAt: now,
+                dirty: true,
+            });
+            updatedLinksCount++;
+            if (other.id === activeNoteId) activeContentChanged = true;
+        }
+    }
+
+    const notePatches = [...patchMap.entries()].map(([id, patch]) => ({ id, patch }));
+    const savedNotes = await db.patchNotes(notePatches);
+    const savedById = new Map(savedNotes.map(n => [n.id, n]));
+    for (const item of vaultNotes) {
+        const s = savedById.get(item.id);
+        if (s) Object.assign(item, s);
+    }
+
+    const oldPrefixKey = `${activeVaultId}/${oldFolderPath}`;
+    const nextCollapsed = { ...(settings.collapsedFolders || {}) };
+    let collapsedChanged = false;
+    for (const key of Object.keys(nextCollapsed)) {
+        if (key === oldPrefixKey || key.startsWith(`${oldPrefixKey}/`)) {
+            const suffix = key.slice(oldPrefixKey.length);
+            delete nextCollapsed[key];
+            nextCollapsed[`${activeVaultId}/${nextFolder}${suffix}`] = true;
+            collapsedChanged = true;
+        }
+    }
+    if (collapsedChanged) {
+        saveSettingsPatch({ collapsedFolders: nextCollapsed });
+    }
+
+    linkIndex = buildLinkIndex(vaultNotes);
+    sync?.markDirty();
+
+    const activeNote = getActiveNote();
+    renderSidebarTree();
+    if (activeNote) {
+        renderTitleBar(activeNote);
+        if (activeContentChanged && editor) {
+            editor.setValue(activeNote.content, { preserveSelection: true, resetHistory: false });
+            updateNoteMetaStat(activeNote.content);
+        } else {
+            editor?.refreshRendered();
+        }
+        renderPreview();
+        renderLinksDock();
+    }
+
+    if (updatedLinksCount > 0) {
+        showToast(`已重命名文件夹并更新 ${updatedLinksCount} 篇笔记中的双链`);
+    } else {
+        showToast(`文件夹已重命名为「${nextFolder}」`);
+    }
+}
+
+async function deleteFolder(folderPath) {
+    const targets = getNotesInFolder(folderPath);
+    if (!targets.length) return;
+    const folderName = folderPath.includes('/') ? folderPath.slice(folderPath.lastIndexOf('/') + 1) : folderPath;
+    const ok = await askConfirm({
+        title: `删除文件夹「${folderName}」？`,
+        desc: `将删除该文件夹及其下共 ${targets.length} 篇笔记（同步后其他设备也会移除）。`,
+        okText: '删除文件夹',
+        danger: true,
+    });
+    if (!ok) return;
+
+    await flushPendingSave();
+    const currentTargets = getNotesInFolder(folderPath);
+    if (!currentTargets.length) return;
+    const targetIds = new Set(currentTargets.map(n => n.id));
+    const deletingActive = targetIds.has(activeNoteId);
+
+    const now = Date.now();
+    const patches = currentTargets.map(n => ({
+        id: n.id,
+        patch: { deletedAt: now, updatedAt: now, dirty: true },
+    }));
+    await db.patchNotes(patches);
+
+    vaultNotes = vaultNotes.filter(n => !targetIds.has(n.id));
+    for (const id of targetIds) pendingConflictMap.delete(id);
+
+    const prefixKey = `${activeVaultId}/${folderPath}`;
+    const nextCollapsed = { ...(settings.collapsedFolders || {}) };
+    let collapsedChanged = false;
+    for (const key of Object.keys(nextCollapsed)) {
+        if (key === prefixKey || key.startsWith(`${prefixKey}/`)) {
+            delete nextCollapsed[key];
+            collapsedChanged = true;
+        }
+    }
+    if (collapsedChanged) saveSettingsPatch({ collapsedFolders: nextCollapsed });
+
+    linkIndex = buildLinkIndex(vaultNotes);
+    sync?.markDirty();
+
+    if (deletingActive) {
+        const next = [...vaultNotes].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+        activeNoteId = next ? next.id : '';
+        settings.activeNoteByVault = { ...settings.activeNoteByVault, [activeVaultId]: activeNoteId };
+        writeSettings(settings);
+        renderSidebarTree();
+        renderActiveNote();
+    } else {
+        renderSidebarTree();
+        editor?.refreshRendered();
+        renderPreview();
+        renderLinksDock();
+    }
+    updateNavButtons();
+    showToast(`已删除文件夹及 ${currentTargets.length} 篇笔记`);
 }
 
 /* ---------- Auto-save & Rendering ---------- */
@@ -923,7 +1390,7 @@ function renderSidebarTree() {
             const key = `${activeVaultId}/${folder.path}`;
             const collapsed = Boolean(settings.collapsedFolders?.[key]);
             parts.push(
-                `<button type="button" class="tree-folder-row${collapsed ? '' : ' is-open'}" data-folder-key="${escapeHtml(key)}" style="padding-left:${8 + indent}px">
+                `<button type="button" class="tree-folder-row${collapsed ? '' : ' is-open'}" data-folder-key="${escapeHtml(key)}" data-folder-path="${escapeHtml(folder.path)}" style="padding-left:${8 + indent}px">
                     <svg class="folder-chevron"><use href="#i-chevron-right"/></svg>
                     <svg class="folder-ico"><use href="#i-folder"/></svg>
                     <span class="tree-label">${escapeHtml(folder.name)}</span>
@@ -1601,6 +2068,92 @@ function bindEvents() {
         }
     });
 
+    // File tree right-click context menu
+    els.fileTree.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        const noteBtn = e.target.closest('[data-note-id]');
+        if (noteBtn) {
+            const noteId = noteBtn.dataset.noteId;
+            if (!vaultNotes.some(n => n.id === noteId)) return;
+            openContextMenu(e.clientX, e.clientY, [
+                { label: '重命名 / 移动', icon: '#i-edit', run: () => promptRenameNote(noteId) },
+                { label: '创建副本', icon: '#i-copy', run: () => duplicateNoteById(noteId) },
+                { label: '复制双链 [[...]]', icon: '#i-link', run: () => copyNoteWikilink(noteId) },
+                { label: '导出为 .md', icon: '#i-download', run: () => exportNoteMarkdown(noteId) },
+                { type: 'sep' },
+                { label: '删除笔记', icon: '#i-trash', danger: true, run: () => deleteNoteById(noteId) },
+            ], noteBtn);
+            return;
+        }
+
+        const folderBtn = e.target.closest('[data-folder-path]');
+        if (folderBtn) {
+            const folderPath = folderBtn.dataset.folderPath;
+            openContextMenu(e.clientX, e.clientY, [
+                { label: '在此新建笔记', icon: '#i-plus', run: () => createNote(`${folderPath}/未命名笔记`) },
+                { label: '重命名文件夹', icon: '#i-edit', run: () => promptRenameFolder(folderPath) },
+                { type: 'sep' },
+                { label: '删除文件夹', icon: '#i-trash', danger: true, run: () => deleteFolder(folderPath) },
+            ], folderBtn);
+            return;
+        }
+
+        const hasFolders = collectAllFolderPaths().length > 0;
+        const emptyItems = [
+            { label: '新建笔记', icon: '#i-plus', run: () => createNote() },
+            { label: '导入 .md 文件', icon: '#i-upload', run: () => els.mdFileInput.click() },
+        ];
+        if (hasFolders) {
+            emptyItems.push(
+                { type: 'sep' },
+                { label: '展开全部文件夹', icon: '#i-folder', run: () => setAllFoldersCollapsed(false) },
+                { label: '折叠全部文件夹', icon: '#i-folder', run: () => setAllFoldersCollapsed(true) },
+            );
+        }
+        openContextMenu(e.clientX, e.clientY, emptyItems, null);
+    });
+
+    els.fileTree.addEventListener('scroll', () => {
+        if (ctxMenuState) closeContextMenu();
+    }, { passive: true });
+
+    els.contextMenu.addEventListener('contextmenu', (e) => e.preventDefault());
+    els.contextMenu.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-ctx-idx]');
+        if (!btn) return;
+        const idx = Number(btn.dataset.ctxIdx);
+        const item = ctxMenuState?.actionItems?.[idx];
+        closeContextMenu();
+        if (item?.run) item.run();
+    });
+    els.contextMenu.addEventListener('keydown', (e) => {
+        if (!ctxMenuState) return;
+        const btns = [...els.contextMenu.querySelectorAll('[role="menuitem"]')];
+        if (!btns.length) return;
+        const curIdx = btns.indexOf(document.activeElement);
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            btns[(curIdx + 1) % btns.length].focus();
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            btns[(curIdx - 1 + btns.length) % btns.length].focus();
+        } else if (e.key === 'Home') {
+            e.preventDefault();
+            btns[0].focus();
+        } else if (e.key === 'End') {
+            e.preventDefault();
+            btns[btns.length - 1].focus();
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            closeContextMenu();
+        }
+    });
+    document.addEventListener('pointerdown', (e) => {
+        if (ctxMenuState && !els.contextMenu.contains(e.target)) {
+            closeContextMenu();
+        }
+    });
+
     // Note title rename
     els.noteTitleInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
@@ -1997,18 +2550,38 @@ function bindEvents() {
         showToast('已断开云同步');
     });
 
-    // Lightbox & Confirm
+    // Lightbox, Confirm & Prompt
     els.lightbox.addEventListener('click', () => { els.lightbox.hidden = true; });
     els.confirmCancel.addEventListener('click', () => resolveConfirm(false));
     els.confirmOk.addEventListener('click', () => resolveConfirm(true));
     els.confirmModal.addEventListener('click', (e) => {
         if (e.target === els.confirmModal) resolveConfirm(false);
     });
+    els.promptCancel.addEventListener('click', () => resolvePrompt(null));
+    els.promptForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        resolvePrompt(els.promptInput.value);
+    });
+    els.promptModal.addEventListener('click', (e) => {
+        if (e.target === els.promptModal) resolvePrompt(null);
+    });
 
     // Global Keyboard Shortcuts
     window.addEventListener('keydown', async (e) => {
+        if (ctxMenuState && !els.contextMenu.hidden && !els.contextMenu.contains(document.activeElement)) {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                const btns = [...els.contextMenu.querySelectorAll('[role="menuitem"]')];
+                if (btns.length) {
+                    e.preventDefault();
+                    (e.key === 'ArrowDown' ? btns[0] : btns[btns.length - 1]).focus();
+                    return;
+                }
+            }
+        }
         if (e.key === 'Escape') {
+            if (!els.contextMenu.hidden) { closeContextMenu(); return; }
             if (!els.lightbox.hidden) { els.lightbox.hidden = true; return; }
+            if (!els.promptModal.hidden) { resolvePrompt(null); return; }
             if (!els.confirmModal.hidden) { resolveConfirm(false); return; }
             if (!els.switcherModal.hidden) { closeSwitcher(); return; }
             if (!els.vaultModal.hidden) { els.vaultModal.hidden = true; return; }
@@ -2090,7 +2663,11 @@ function bindEvents() {
         }
     });
 
-    window.addEventListener('resize', () => applyGlobalSettingsToDom());
+    window.addEventListener('resize', () => {
+        closeContextMenu();
+        applyGlobalSettingsToDom();
+    });
+    window.addEventListener('blur', () => closeContextMenu());
     window.addEventListener('beforeunload', () => {
         if (saveTimer) persistEditorContentNow();
     });
