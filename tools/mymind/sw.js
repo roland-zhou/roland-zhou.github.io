@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'mymind-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}2`;
+const CACHE_NAME = `${CACHE_PREFIX}3`;
 const HOME = self.registration.scope;
 const INDEX = new URL('./index.html', HOME).href;
 

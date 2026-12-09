@@ -2,7 +2,7 @@
 // A single worker serves both purposes so registration scope stays ./.
 
 const CACHE_PREFIX = 'mylist-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}3`;
+const CACHE_NAME = `${CACHE_PREFIX}4`;
 const HOME = self.registration.scope;
 const INDEX = new URL('./index.html', HOME).href;
 
