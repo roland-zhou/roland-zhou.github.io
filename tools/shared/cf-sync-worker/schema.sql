@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS reminder_logs (
 
 CREATE INDEX IF NOT EXISTS idx_reminder_logs_sent_at ON reminder_logs(sent_at);
 
--- mini_ob incremental sync tables (D1 + optional R2 bucket OB_IMAGES)
+-- mini-ob incremental sync tables (D1 + optional R2 bucket OB_IMAGES)
 CREATE TABLE IF NOT EXISTS ob_meta (
     key   TEXT PRIMARY KEY,
     value INTEGER NOT NULL DEFAULT 0

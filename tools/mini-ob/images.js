@@ -1,5 +1,5 @@
 /**
- * Content-addressed image pipeline for mini_ob:
+ * Content-addressed image pipeline for mini-ob:
  *   - Client-side optional compression/resize (keeps PNG/GIF intact when small)
  *   - SHA-256 content addressing (deduplicated, immutable, zero edit conflicts)
  *   - IndexedDB offline blob cache + in-memory ObjectURL cache

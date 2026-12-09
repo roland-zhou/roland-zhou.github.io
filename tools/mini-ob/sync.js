@@ -1,5 +1,5 @@
 /**
- * Offline-first incremental Cloudflare D1 (+ R2) Sync Engine for mini_ob.
+ * Offline-first incremental Cloudflare D1 (+ R2) Sync Engine for mini-ob.
  *
  * Reuses the shared Cloudflare Worker config (`roland.sync.cf.v1`) and pairing
  * code codec from `../shared/cloud-sync.js`, so devices already paired with
@@ -87,7 +87,7 @@ export async function verifyObWorkerAccess({ endpoint, token }) {
     if (res.status === 404) {
         throw new ObSyncHttpError(
             404,
-            '该 Worker 尚未包含 mini_ob 同步接口（/api/ob/*），请重新部署最新 tools/shared/cf-sync-worker',
+            '该 Worker 尚未包含 mini-ob 同步接口（/api/ob/*），请重新部署最新 tools/shared/cf-sync-worker',
             false
         );
     }

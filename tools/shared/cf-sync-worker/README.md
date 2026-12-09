@@ -1,6 +1,6 @@
 # Cloudflare Worker + D1 云同步服务
 
-为 `MyList`、`MyMind`、`ai问记 (aiwenji)`、`mini_ob` 等个人静态网页工具提供低延迟、强一致的云端同步后端（基于 Cloudflare Workers + D1 轻量 SQLite + 可选 R2 图片对象存储），免费额度即可满足个人长期使用（Worker 10 万次/天，D1 500 万读 + 10 万写/天，R2 10 GB 免费存储）。
+为 `MyList`、`MyMind`、`ai问记 (aiwenji)`、`mini-ob` 等个人静态网页工具提供低延迟、强一致的云端同步后端（基于 Cloudflare Workers + D1 轻量 SQLite + 可选 R2 图片对象存储），免费额度即可满足个人长期使用（Worker 10 万次/天，D1 500 万读 + 10 万写/天，R2 10 GB 免费存储）。
 
 > **已有同步服务无需重复部署**：`worker.js` 通过 `/api/sync/:appId` 动态支持任意有效 `appId`（如 `mylist`、`mymind`、`aiwenji`），同域名下各工具会自动共用浏览器中已保存的 Worker 地址和 `SYNC_TOKEN`。
 
@@ -81,16 +81,16 @@ npx wrangler deploy
 - `GET /api/push/mylist`：获取 VAPID 公钥。
 - `PUT /api/push/mylist/:clientId`：启用此设备的 Apple Web Push 订阅（需要已有 MyList 同步文档）。
 - `DELETE /api/push/mylist/:clientId`：注销此设备的订阅。
-- `GET /api/ob/status`：查询 `mini_ob` 远端同步序列号、Vault/笔记数与图片存储模式（`r2` 或 `d1`）。
-- `GET /api/ob/changes?since=<seq>`：按单调递增 `server_seq` 增量拉取 `mini_ob` 的 Vault 和 Markdown 笔记变更。
+- `GET /api/ob/status`：查询 `mini-ob` 远端同步序列号、Vault/笔记数与图片存储模式（`r2` 或 `d1`）。
+- `GET /api/ob/changes?since=<seq>`：按单调递增 `server_seq` 增量拉取 `mini-ob` 的 Vault 和 Markdown 笔记变更。
 - `POST /api/ob/push`：批量推送本地修改的 Vault 与笔记；单篇笔记按 `expectedVersion` 乐观锁写入，冲突时返回远端最新版本供客户端做三路合并或生成冲突副本。
 - `HEAD / GET / PUT /api/ob/images/:sha256`：按内容哈希（SHA-256）去重存取图片；绑定 R2 存储桶 `OB_IMAGES` 时直存 R2（单图 10 MB），未绑定时自动回退至 D1 `ob_images` 表（单图 1.3 MB）。
 
 ---
 
-## 为 `mini_ob` 可选绑定 R2 图片存储
+## 为 `mini-ob` 可选绑定 R2 图片存储
 
-不绑定 R2 也能直接使用 `mini_ob`（图片自动存入 D1 `ob_images`，单图上限 1.3 MB，前端默认开启自动压缩）。如果图片较多或需要存大图（最高 10 MB）：
+不绑定 R2 也能直接使用 `mini-ob`（图片自动存入 D1 `ob_images`，单图上限 1.3 MB，前端默认开启自动压缩）。如果图片较多或需要存大图（最高 10 MB）：
 
 1. 在 Cloudflare Dashboard → **R2 Object Storage** 创建存储桶（如 `roland-mini-ob-images`）。
 2. 在 Worker 的 **Settings → Bindings → Add → R2 bucket** 中添加绑定：

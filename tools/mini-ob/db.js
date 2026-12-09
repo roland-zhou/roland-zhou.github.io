@@ -1,5 +1,5 @@
 /**
- * Local storage layer for mini_ob:
+ * Local storage layer for mini-ob:
  *   - IndexedDB (`mini_ob_db`): vaults, notes (with 3-way sync base snapshots & tombstones),
  *     content-addressed binary image Blobs, and sync metadata/cursors.
  *   - localStorage (`mini_ob.settings.v1`): single global settings object shared across all vaults.

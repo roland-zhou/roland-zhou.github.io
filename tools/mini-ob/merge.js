@@ -1,6 +1,6 @@
 /**
  * Pure, dependency-free hashing, 3-way line merge, and conflict reconciliation
- * for mini_ob offline-first sync.
+ * for mini-ob offline-first sync.
  *
  * Conflict resolution strategy:
  *   1. Identical content -> convergent fast-forward (no conflict).

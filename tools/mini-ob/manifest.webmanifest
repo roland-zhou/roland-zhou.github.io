@@ -1,7 +1,7 @@
 {
-    "id": "/tools/mini_ob/",
-    "name": "mini_ob",
-    "short_name": "mini_ob",
+    "id": "/tools/mini-ob/",
+    "name": "mini-ob",
+    "short_name": "mini-ob",
     "description": "极简离线 Markdown 笔记库，支持双链、图片上传、多 Vault 与 Cloudflare 增量同步",
     "lang": "zh-CN",
     "start_url": "./",

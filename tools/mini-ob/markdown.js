@@ -1,6 +1,6 @@
 /**
  * Markdown renderer, Obsidian-style [[wikilinks]] parser/rewriter,
- * backlinks index, and fuzzy matcher for mini_ob.
+ * backlinks index, and fuzzy matcher for mini-ob.
  *
  * Pure ES module (zero dependencies, XSS-safe, runs in browser & Node tests).
  */

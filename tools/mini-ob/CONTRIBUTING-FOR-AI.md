@@ -1,10 +1,10 @@
-# mini_ob Development & Release Guide
+# mini-ob Development & Release Guide
 
 ## Release Versioning & Cache Busting
 
-1. Prepend a new entry to `RELEASES` at the top of `tools/mini_ob/app.js` for user-facing changes.
-2. Bump the `?v=X.Y.Z` query string on `./style.css?v=...` and `./app.js?v=...` in `tools/mini_ob/index.html` to match `APP_VERSION`.
-3. If you add new static asset files, add them to `ASSET_PATHS` in `tools/mini_ob/sw.js`.
+1. Prepend a new entry to `RELEASES` at the top of `tools/mini-ob/app.js` for user-facing changes.
+2. Bump the `?v=X.Y.Z` query string on `./style.css?v=...` and `./app.js?v=...` in `tools/mini-ob/index.html` to match `APP_VERSION`.
+3. If you add new static asset files, add them to `ASSET_PATHS` in `tools/mini-ob/sw.js`.
 
 ## Storage & Sync Architecture
 

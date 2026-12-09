@@ -1,7 +1,7 @@
-// mini_ob service worker: offline app-shell caching (follows aiwenji / MyMind / MyList).
+// mini-ob service worker: offline app-shell caching (follows aiwenji / MyMind / MyList).
 
 const CACHE_PREFIX = 'mini-ob-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}2`;
+const CACHE_NAME = `${CACHE_PREFIX}3`;
 const HOME = self.registration.scope;
 const INDEX = new URL('./index.html', HOME).href;
 
@@ -62,7 +62,7 @@ async function networkFirst(request, key) {
             const cache = await caches.open(CACHE_NAME);
             await cache.put(key, response.clone());
         } catch (error) {
-            console.warn('mini_ob could not cache', key, error);
+            console.warn('mini-ob could not cache', key, error);
         }
     }
     if (response && response.status < 500) return response;

@@ -1,5 +1,5 @@
 /**
- * Cloudflare Worker + D1 (+ optional R2) backend for mini_ob.
+ * Cloudflare Worker + D1 (+ optional R2) backend for mini-ob.
  *
  * Storage architecture:
  *   - Vaults & Markdown notes: D1 tables (`ob_meta`, `ob_vaults`, `ob_notes`)

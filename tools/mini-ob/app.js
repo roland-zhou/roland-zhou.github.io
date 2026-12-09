@@ -1,5 +1,5 @@
 /**
- * mini_ob — Minimalist offline-first Obsidian-like Markdown PWA.
+ * mini-ob — Minimalist offline-first Obsidian-like Markdown PWA.
  */
 
 import {
@@ -33,13 +33,14 @@ import {
 } from './sync.js';
 
 const RELEASES = [
+    { version: '1.0.3', note: '应用更名为 mini-ob，路径更新为 /tools/mini-ob/' },
     { version: '1.0.2', note: '将反向链接与出链面板移至右侧边栏，支持顶栏按钮与快捷键 (⇧⌘\\) 展开收起，移动端支持右侧抽屉呼出' },
     { version: '1.0.1', note: '优化外观主题设置（跟随系统 / 浅色 / 深色）与状态栏配色同步' },
     { version: '1.0.0', note: '初始发布：支持 Markdown 笔记、快捷键打开/创建、双链、图片上传、多 Vault 隔离与 Cloudflare 离线增量同步' },
 ];
 const APP_VERSION = RELEASES[0].version;
 
-const WELCOME_CONTENT = `# 欢迎使用 mini_ob
+const WELCOME_CONTENT = `# 欢迎使用 mini-ob
 
 这是一个极简的离线优先 Markdown 笔记工具（PWA）。
 
@@ -1341,7 +1342,7 @@ async function exportCurrentVaultJson() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${vault.name}-mini_ob-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `${vault.name}-mini-ob-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
     showToast(`已导出「${vault.name}」（${vaultNotes.length} 篇笔记）`);
@@ -1440,7 +1441,7 @@ async function checkPairingHash() {
         history.replaceState(null, '', window.location.pathname + window.location.search);
         const ok = await askConfirm({
             title: '检测到云同步配对链接',
-            desc: `是否连接至 ${decoded.endpoint} 并开始同步 mini_ob？`,
+            desc: `是否连接至 ${decoded.endpoint} 并开始同步 mini-ob？`,
             okText: '立即连接',
             danger: false,
         });
@@ -1459,7 +1460,7 @@ function checkVersionUpgrade() {
         const prev = localStorage.getItem(VERSION_KEY);
         localStorage.setItem(VERSION_KEY, APP_VERSION);
         if (prev && prev !== APP_VERSION) {
-            showToast(`mini_ob 已更新至 v${APP_VERSION}：${RELEASES[0].note}`, 'info', 4200);
+            showToast(`mini-ob 已更新至 v${APP_VERSION}：${RELEASES[0].note}`, 'info', 4200);
         }
     } catch { /* ignore */ }
 }
@@ -2122,6 +2123,6 @@ async function init() {
 }
 
 init().catch(err => {
-    console.error('mini_ob init failed:', err);
+    console.error('mini-ob init failed:', err);
     showToast(`初始化失败：${err?.message || err}`, 'error', 5000);
 });
