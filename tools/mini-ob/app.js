@@ -51,6 +51,7 @@ import {
 } from './history.js';
 
 const RELEASES = [
+    { version: '1.6.1', note: '移除顶栏重复的文件名输入框，仅保留正文顶部的 Obsidian 风格行内标题（顶栏仅在子目录笔记中显示所在目录面包屑）' },
     { version: '1.6.0', note: '采用 Obsidian 风格统一行内标题：文件名即唯一标题源，正文顶部直接显示并实时编辑行内标题（与顶栏面包屑实时同步、支持 Enter/方向键与正文无缝穿梭）；新建笔记默认空白不再插入重复 H1，且默认聚焦选中标题以便直接命名；设置中支持开关行内标题' },
     { version: '1.5.0', note: '支持设置新建笔记默认目录（类似 Obsidian：Vault 根目录 / 当前文件所在目录 / 指定目录，且支持目录右键一键设为默认目录）；修复 macOS 下 ⌥N 死键导致无法新建笔记的问题，并新增 ⌥⌘N / Ctrl+Alt+N 快捷新建' },
     { version: '1.4.1', note: '删除笔记或文件夹时，确认框改为就近弹出在右键菜单或操作按钮附近，减少鼠标移动距离' },
@@ -140,7 +141,6 @@ const els = {
     btnHistFwd: $('btn-hist-fwd'),
     notePathBar: $('note-path-bar'),
     noteFolderCrumb: $('note-folder-crumb'),
-    noteTitleInput: $('note-title-input'),
     btnToggleRead: $('btn-toggle-read'),
     btnInsertImage: $('btn-insert-image'),
     btnNoteHistory: $('btn-note-history'),
@@ -178,7 +178,6 @@ const els = {
     appVersion: $('app-version'),
     setTheme: $('set-theme'),
     setFontSize: $('set-fontsize'),
-    setInlineTitle: $('set-inline-title'),
     setCompress: $('set-compress'),
     setBacklinks: $('set-backlinks'),
     setNewNoteLocation: $('set-new-note-location'),
@@ -445,9 +444,7 @@ function applyGlobalSettingsToDom() {
     const effectiveMode = settings.viewMode === 'preview' ? 'preview' : 'live';
     const isReading = effectiveMode === 'preview';
     els.workspace.setAttribute('data-mode', effectiveMode);
-    const showInlineTitle = settings.showInlineTitle !== false;
-    els.workspace.classList.toggle('hide-inline-title', !showInlineTitle);
-    if (showInlineTitle && !isReading) {
+    if (!isReading) {
         requestAnimationFrame(() => autoSizeInlineTitle());
     }
 
@@ -996,14 +993,11 @@ async function createNote(rawName = '', initialContent = null, { announceCreate 
         setViewMode('live');
     }
     if (isUntitled) {
-        if (settings.showInlineTitle !== false && els.inlineTitle) {
+        if (els.inlineTitle) {
             els.editorWrap.scrollTop = 0;
             autoSizeInlineTitle();
             els.inlineTitle.focus();
             els.inlineTitle.select();
-        } else if (els.noteTitleInput) {
-            els.noteTitleInput.focus();
-            els.noteTitleInput.select();
         }
     } else {
         editor?.focus(true);
@@ -1881,9 +1875,7 @@ function commitPendingTitleRename(rawOverride) {
     if (!titleDraftDirty) return pendingTitleRenamePromise || Promise.resolve();
     const raw = rawOverride !== undefined
         ? rawOverride
-        : (document.activeElement === els.noteTitleInput
-            ? els.noteTitleInput.value
-            : (els.inlineTitle ? els.inlineTitle.value : els.noteTitleInput.value));
+        : (els.inlineTitle ? els.inlineTitle.value : '');
     titleDraftDirty = false;
     const p = renameActiveNote(raw).finally(() => {
         if (pendingTitleRenamePromise === p) pendingTitleRenamePromise = null;
@@ -1913,30 +1905,32 @@ function renderTitleBar(note) {
     titleDraftDirty = false;
     if (!note) {
         els.notePathBar.hidden = true;
+        els.noteFolderCrumb.innerHTML = '';
         if (els.inlineTitle) els.inlineTitle.value = '';
         if (els.previewInlineTitle) els.previewInlineTitle.textContent = '';
         document.title = 'mini-ob';
         return;
     }
-    els.notePathBar.hidden = false;
     const folder = noteFolder(note.path);
     if (folder) {
         const segments = folder.split('/');
         let acc = '';
-        els.noteFolderCrumb.innerHTML = segments.map(seg => {
+        els.noteFolderCrumb.innerHTML = segments.map((seg, idx) => {
             acc = acc ? `${acc}/${seg}` : seg;
-            return `<button type="button" class="crumb-seg" data-crumb-folder="${escapeHtml(acc)}" title="在文件树中定位「${escapeHtml(acc)}」">${escapeHtml(seg)}</button><span class="crumb-sep" aria-hidden="true">/</span>`;
+            const sep = idx < segments.length - 1 ? '<span class="crumb-sep" aria-hidden="true">/</span>' : '';
+            return `<button type="button" class="crumb-seg" data-crumb-folder="${escapeHtml(acc)}" title="在文件树中定位「${escapeHtml(acc)}」">${escapeHtml(seg)}</button>${sep}`;
         }).join('');
         els.noteFolderCrumb.hidden = false;
+        els.notePathBar.hidden = false;
     } else {
         els.noteFolderCrumb.innerHTML = '';
         els.noteFolderCrumb.hidden = true;
+        els.notePathBar.hidden = true;
     }
     const displayName = noteDisplayName(note.path);
-    els.noteTitleInput.value = displayName;
-    els.noteTitleInput.title = `${note.path}（点击修改文件名，不支持 ${INVALID_FILENAME_HINT}）`;
     if (els.inlineTitle) {
         els.inlineTitle.value = displayName;
+        els.inlineTitle.title = `${note.path}（修改标题即重命名文件，不支持 ${INVALID_FILENAME_HINT}）`;
         autoSizeInlineTitle();
     }
     if (els.previewInlineTitle) {
@@ -1985,7 +1979,7 @@ function renderActiveNote({ preserveEditorIfUnchanged = false, prevActiveContent
 
     const isEditingTitle = preserveEditorIfUnchanged
         && titleDraftDirty
-        && (document.activeElement === els.inlineTitle || document.activeElement === els.noteTitleInput);
+        && document.activeElement === els.inlineTitle;
     if (!isEditingTitle) {
         renderTitleBar(note);
     }
@@ -2553,7 +2547,6 @@ async function refreshSettingsModal() {
         btn.setAttribute('aria-pressed', String(btn.dataset.themeVal === theme));
     });
     els.setFontSize.value = settings.fontSize || 'md';
-    if (els.setInlineTitle) els.setInlineTitle.checked = settings.showInlineTitle !== false;
     els.setCompress.checked = Boolean(settings.compressImages);
     els.setBacklinks.checked = Boolean(settings.showBacklinks);
     syncNewNoteFolderControls();
@@ -3835,7 +3828,7 @@ function bindEvents() {
         }
     });
 
-    // Note title rename (Obsidian-style Inline Title + synced Topbar Title)
+    // Note title rename (Obsidian-style Inline Title)
     if (els.inlineTitle) {
         els.inlineTitle.addEventListener('input', () => {
             const el = els.inlineTitle;
@@ -3848,7 +3841,6 @@ function bindEvents() {
                 el.setSelectionRange(nextPos, nextPos);
             }
             titleDraftDirty = true;
-            els.noteTitleInput.value = el.value;
             if (els.previewInlineTitle) els.previewInlineTitle.textContent = el.value;
             autoSizeInlineTitle();
         });
@@ -3902,36 +3894,6 @@ function bindEvents() {
             titleRo.observe(els.inlineTitle);
         }
     }
-
-    els.noteTitleInput.addEventListener('input', () => {
-        titleDraftDirty = true;
-        if (els.inlineTitle) {
-            els.inlineTitle.value = els.noteTitleInput.value;
-            autoSizeInlineTitle();
-        }
-        if (els.previewInlineTitle) {
-            els.previewInlineTitle.textContent = els.noteTitleInput.value;
-        }
-    });
-    els.noteTitleInput.addEventListener('keydown', async (e) => {
-        if (e.isComposing || e.keyCode === 229) return;
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            await commitPendingTitleRename(els.noteTitleInput.value);
-            els.noteTitleInput.blur();
-            if (els.workspace.getAttribute('data-mode') !== 'preview') {
-                editor?.focus();
-            }
-        } else if (e.key === 'Escape') {
-            e.preventDefault();
-            titleDraftDirty = false;
-            renderTitleBar(getActiveNote());
-            els.noteTitleInput.blur();
-        }
-    });
-    els.noteTitleInput.addEventListener('blur', () => {
-        commitPendingTitleRename(els.noteTitleInput.value);
-    });
 
     // Reading mode toggle
     els.btnToggleRead.addEventListener('click', () => cycleViewMode());
@@ -4082,7 +4044,7 @@ function bindEvents() {
         },
         onImagePaste: (files) => handleImageFiles(files),
         onExitTop: () => {
-            if (settings.showInlineTitle === false || !els.inlineTitle) return false;
+            if (!els.inlineTitle) return false;
             els.inlineTitle.focus();
             const len = els.inlineTitle.value.length;
             els.inlineTitle.setSelectionRange(len, len);
@@ -4316,7 +4278,6 @@ function bindEvents() {
         }
     });
     els.setFontSize.addEventListener('change', () => saveSettingsPatch({ fontSize: els.setFontSize.value }));
-    els.setInlineTitle?.addEventListener('change', () => saveSettingsPatch({ showInlineTitle: els.setInlineTitle.checked }));
     els.setCompress.addEventListener('change', () => saveSettingsPatch({ compressImages: els.setCompress.checked }));
     els.setBacklinks.addEventListener('change', () => saveSettingsPatch({ showBacklinks: els.setBacklinks.checked }));
 

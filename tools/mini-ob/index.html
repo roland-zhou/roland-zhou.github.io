@@ -25,8 +25,8 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=1.6.0">
-    <script type="module" src="./app.js?v=1.6.0"></script>
+    <link rel="stylesheet" href="./style.css?v=1.6.1">
+    <script type="module" src="./app.js?v=1.6.1"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
@@ -219,7 +219,6 @@
                     </div>
                     <div class="note-path-bar" id="note-path-bar" hidden>
                         <div class="note-folder-crumb" id="note-folder-crumb" aria-label="所在目录"></div>
-                        <input type="text" class="note-title-input" id="note-title-input" aria-label="笔记名称与路径" placeholder="笔记名称" spellcheck="false">
                     </div>
                 </div>
 
@@ -396,16 +395,6 @@
                             <option value="md">标准 (15px)</option>
                             <option value="lg">舒适 (17px)</option>
                         </select>
-                    </div>
-                    <div class="setting-row">
-                        <div>
-                            <div class="setting-label">显示行内标题</div>
-                            <div class="setting-sub">类似 Obsidian 在正文顶部直接显示并编辑文件名，新建笔记不再自动插入重复 H1</div>
-                        </div>
-                        <label class="switch">
-                            <input type="checkbox" id="set-inline-title">
-                            <span class="switch-track"></span>
-                        </label>
                     </div>
                     <div class="setting-row">
                         <div>

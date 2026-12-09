@@ -731,7 +731,7 @@ code {
     white-space: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
-    max-width: min(300px, 46%);
+    max-width: 100%;
     flex-shrink: 1;
 }
 
@@ -758,33 +758,6 @@ code {
     opacity: 0.6;
     font-size: 12px;
     user-select: none;
-}
-
-.note-title-input {
-    min-width: 80px;
-    flex: 1;
-    max-width: 420px;
-    height: 30px;
-    padding: 0 6px;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink-2);
-    font-size: 13.5px;
-    font-weight: 500;
-    outline: none;
-    transition: border-color 0.12s, background 0.12s, color 0.12s;
-}
-
-.note-title-input:hover {
-    background: var(--hover);
-    color: var(--ink);
-}
-
-.note-title-input:focus {
-    background: var(--bg);
-    border-color: var(--accent);
-    color: var(--ink);
 }
 
 .read-toggle-btn {
@@ -988,10 +961,6 @@ code {
     flex-shrink: 0;
 }
 
-.workspace.hide-inline-title .inline-title-wrap {
-    display: none;
-}
-
 .inline-title {
     display: block;
     width: 100%;
@@ -1034,26 +1003,19 @@ code {
     white-space: pre-wrap;
     word-break: break-word;
     cursor: text;
-    padding-bottom: 140px;
-}
-
-.workspace:not(.hide-inline-title) .lp-editor {
     padding-top: 10px;
+    padding-bottom: 140px;
 }
 
 .lp-editor.is-empty::before {
     content: attr(data-placeholder);
     position: absolute;
     left: 28px;
-    top: 24px;
+    top: 10px;
     right: 28px;
     color: var(--muted);
     pointer-events: none;
     opacity: 0.72;
-}
-
-.workspace:not(.hide-inline-title) .lp-editor.is-empty::before {
-    top: 10px;
 }
 
 .lp-line {
@@ -1423,9 +1385,6 @@ code {
 
 .preview-pane .markdown-body {
     flex: 1 0 auto;
-}
-
-.workspace:not(.hide-inline-title) .preview-pane .markdown-body {
     padding-top: 10px;
 }
 
@@ -3150,8 +3109,8 @@ code {
         padding: 16px 16px 56px;
     }
 
-    .workspace:not(.hide-inline-title) .lp-editor,
-    .workspace:not(.hide-inline-title) .preview-pane .markdown-body {
+    .lp-editor,
+    .preview-pane .markdown-body {
         padding-top: 8px;
     }
 
@@ -3161,12 +3120,8 @@ code {
 
     .lp-editor.is-empty::before {
         left: 16px;
-        top: 16px;
-        right: 16px;
-    }
-
-    .workspace:not(.hide-inline-title) .lp-editor.is-empty::before {
         top: 8px;
+        right: 16px;
     }
 
     .lp-img-edit-btn {
@@ -3193,17 +3148,6 @@ code {
     }
 
     .note-path-bar {
-        margin-left: 2px;
-    }
-
-    .note-title-input {
-        width: 0;
-        min-width: 40px;
-        padding: 0 4px;
-        font-size: 14px;
-    }
-
-    .note-folder-crumb {
         display: none;
     }
 
