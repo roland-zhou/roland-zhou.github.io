@@ -52,7 +52,19 @@ export function resolveWikilink(target, vaultNotes) {
         if (n.deletedAt != null) continue;
         if (notePathWithoutExt(n.path).toLowerCase() === clean) return n;
     }
-    // 2. Basename match (shortest path, just like Obsidian)
+    // 2. Suffix path match for multi-level directories (e.g. [[前端/React]] -> 工作/前端/React.md)
+    if (clean.includes('/')) {
+        const suffix = `/${clean}`;
+        const suffixMatches = vaultNotes.filter(
+            n => n.deletedAt == null && notePathWithoutExt(n.path).toLowerCase().endsWith(suffix)
+        );
+        if (suffixMatches.length === 1) return suffixMatches[0];
+        if (suffixMatches.length > 1) {
+            suffixMatches.sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path));
+            return suffixMatches[0];
+        }
+    }
+    // 3. Basename match (shortest path, just like Obsidian)
     const matches = vaultNotes.filter(
         n => n.deletedAt == null && noteDisplayName(n.path).toLowerCase() === clean
     );
@@ -304,6 +316,8 @@ export function rewriteWikilinksOnRename(content, oldPath, newPath) {
             const targetLower = parsed.target.toLowerCase();
             let nextTarget = null;
             if (targetLower === oldFullLower) {
+                nextTarget = newFull;
+            } else if (parsed.target.includes('/') && oldFullLower.endsWith(`/${targetLower}`)) {
                 nextTarget = newFull;
             } else if (targetLower === oldBaseLower) {
                 nextTarget = newPath.includes('/') && !oldPath.includes('/') ? newFull : preferShort;

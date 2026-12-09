@@ -7,6 +7,7 @@ import {
     readSettings,
     writeSettings,
     normalizeNotePath,
+    normalizeFolderPath,
     noteDisplayName,
     notePathWithoutExt,
     noteFolder,
@@ -35,6 +36,7 @@ import {
 } from './sync.js';
 
 const RELEASES = [
+    { version: '1.3.0', note: '全面支持多级目录层级：新增新建/嵌套子文件夹（空目录持久化）、目录右键导入、树形层级引导线、拖拽移动笔记与文件夹及顶栏多级面包屑导航' },
     { version: '1.2.0', note: '左侧文件树支持自定义右键菜单：笔记支持重命名/移动、创建副本、复制双链、导出 .md 与删除；文件夹与空白处支持新建、重命名、展开折叠与删除' },
     { version: '1.1.2', note: '修复单人连续编辑笔记时因内存版本未更新导致同步误生成冲突副本的问题' },
     { version: '1.1.1', note: '修复行内代码与代码块内误触发双链补全弹窗，以及移动光标时弹出补全菜单吞掉上下方向键的问题' },
@@ -80,6 +82,7 @@ let navIndex = -1;
 let saveTimer = null;
 let toastTimer = null;
 let filterQuery = '';
+let pendingImportFolder = '';
 let pendingConflictMap = new Map(); // originalNoteId -> { conflictNoteId, conflictPath }
 
 // Quick switcher state
@@ -607,24 +610,78 @@ function makeUniquePath(desiredPath, excludeNoteId = null) {
     return `${stem} ${idx}.md`;
 }
 
-function normalizeFolderPath(raw) {
-    return String(raw || '')
-        .replace(/\\/g, '/')
-        .replace(/[\x00-\x1f\x7f]/g, '')
-        .split('/')
-        .map(p => p.trim().replace(/[<>:"|?*]/g, ''))
-        .filter(p => p && p !== '.' && p !== '..')
-        .join('/');
+function getVaultExplicitFolders(vaultId = activeVaultId) {
+    return settings.foldersByVault?.[vaultId] || [];
 }
 
-function expandFoldersForPath(notePath) {
-    const folder = noteFolder(notePath);
-    if (!folder) return;
-    const segments = folder.split('/');
-    let nextCollapsed = null;
+function setVaultExplicitFolders(nextList, vaultId = activeVaultId) {
+    const seen = new Set();
+    const clean = [];
+    for (const raw of (nextList || [])) {
+        const norm = normalizeFolderPath(raw);
+        if (!norm) continue;
+        const key = norm.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        clean.push(norm);
+    }
+    const nextMap = { ...(settings.foldersByVault || {}) };
+    if (clean.length) nextMap[vaultId] = clean;
+    else delete nextMap[vaultId];
+    saveSettingsPatch({ foldersByVault: nextMap });
+}
+
+function addExplicitFolder(folderPath, vaultId = activeVaultId) {
+    const clean = normalizeFolderPath(folderPath);
+    if (!clean) return '';
+    const segments = clean.split('/');
+    const toAdd = [];
     let acc = '';
     for (const seg of segments) {
         acc = acc ? `${acc}/${seg}` : seg;
+        toAdd.push(acc);
+    }
+    setVaultExplicitFolders([...getVaultExplicitFolders(vaultId), ...toAdd], vaultId);
+    return clean;
+}
+
+function removeExplicitFolderTree(folderPath, vaultId = activeVaultId) {
+    const clean = normalizeFolderPath(folderPath);
+    if (!clean) return;
+    const targetLower = clean.toLowerCase();
+    const prefixLower = `${targetLower}/`;
+    const kept = getVaultExplicitFolders(vaultId).filter(f => {
+        const fl = f.toLowerCase();
+        return fl !== targetLower && !fl.startsWith(prefixLower);
+    });
+    setVaultExplicitFolders(kept, vaultId);
+}
+
+function resolveExistingFolderCasing(rawFolderPath) {
+    const clean = normalizeFolderPath(rawFolderPath);
+    if (!clean) return '';
+    const existingMap = new Map();
+    for (const f of collectAllFolderPaths()) {
+        existingMap.set(f.toLowerCase(), f);
+    }
+    const segments = clean.split('/');
+    let acc = '';
+    for (const seg of segments) {
+        const candidate = acc ? `${acc}/${seg}` : seg;
+        acc = existingMap.get(candidate.toLowerCase()) || candidate;
+    }
+    return acc;
+}
+
+function expandFolderPath(folderPath, { includeSelf = true } = {}) {
+    const clean = normalizeFolderPath(folderPath);
+    if (!clean) return;
+    const segments = clean.split('/');
+    const limit = includeSelf ? segments.length : segments.length - 1;
+    let nextCollapsed = null;
+    let acc = '';
+    for (let i = 0; i < limit; i++) {
+        acc = acc ? `${acc}/${segments[i]}` : segments[i];
         const key = `${activeVaultId}/${acc}`;
         if (settings.collapsedFolders?.[key]) {
             if (!nextCollapsed) nextCollapsed = { ...(settings.collapsedFolders || {}) };
@@ -636,9 +693,20 @@ function expandFoldersForPath(notePath) {
     }
 }
 
+function expandFoldersForPath(notePath) {
+    expandFolderPath(noteFolder(notePath), { includeSelf: true });
+}
+
 async function createNote(rawName = '', initialContent = null) {
     await flushPendingSave();
-    const baseName = rawName.trim() || `未命名笔记`;
+    const rawTrimmed = rawName.trim() || `未命名笔记`;
+    let baseName = rawTrimmed;
+    if (rawTrimmed.includes('/')) {
+        const normalized = normalizeNotePath(rawTrimmed);
+        const f = noteFolder(normalized);
+        const base = noteDisplayName(normalized);
+        baseName = f ? `${resolveExistingFolderCasing(f)}/${base}` : base;
+    }
     const path = makeUniquePath(baseName);
     const title = noteDisplayName(path);
     const content = initialContent !== null ? initialContent : `# ${title}\n\n`;
@@ -686,7 +754,7 @@ async function openOrCreateByTarget(target) {
     showToast(`已创建笔记「${noteDisplayName(created.path)}」`);
 }
 
-async function renameNoteById(noteId, rawInput, { isFullPath = false } = {}) {
+async function renameNoteById(noteId, rawInput, { isFullPath = false, isMove = false } = {}) {
     const initialNote = vaultNotes.find(n => n.id === noteId);
     if (!initialNote) return false;
 
@@ -701,7 +769,11 @@ async function renameNoteById(noteId, rawInput, { isFullPath = false } = {}) {
     const candidate = isFullPath
         ? trimmed
         : (trimmed.includes('/') ? trimmed : (folder ? `${folder}/${trimmed}` : trimmed));
-    const nextPath = normalizeNotePath(candidate);
+    const normalizedCandidate = normalizeNotePath(candidate);
+    const candFolder = noteFolder(normalizedCandidate);
+    const nextPath = candFolder
+        ? normalizeNotePath(`${resolveExistingFolderCasing(candFolder)}/${noteDisplayName(normalizedCandidate)}`)
+        : normalizedCandidate;
 
     if (nextPath === initialNote.path) {
         if (initialNote.id === activeNoteId) renderTitleBar(initialNote);
@@ -722,6 +794,8 @@ async function renameNoteById(noteId, rawInput, { isFullPath = false } = {}) {
     if (!note) return false;
 
     const oldPath = note.path;
+    const oldFolder = noteFolder(oldPath);
+    const nextFolder = noteFolder(nextPath);
     const now = Date.now();
     note.path = nextPath;
     note.updatedAt = now;
@@ -763,6 +837,9 @@ async function renameNoteById(noteId, rawInput, { isFullPath = false } = {}) {
         const s = savedById.get(item.id);
         if (s) Object.assign(item, s);
     }
+    if (oldFolder && oldFolder !== nextFolder) {
+        addExplicitFolder(oldFolder);
+    }
     expandFoldersForPath(nextPath);
     linkIndex = buildLinkIndex(vaultNotes);
     sync?.markDirty();
@@ -781,7 +858,14 @@ async function renameNoteById(noteId, rawInput, { isFullPath = false } = {}) {
         renderLinksDock();
     }
 
-    if (updatedLinksCount > 0) {
+    if (isMove) {
+        const destLabel = nextFolder ? `「${nextFolder}」` : '根目录';
+        if (updatedLinksCount > 0) {
+            showToast(`已移动至${destLabel}并更新 ${updatedLinksCount} 篇笔记中的双链`);
+        } else {
+            showToast(`已移动「${noteDisplayName(nextPath)}」至${destLabel}`);
+        }
+    } else if (updatedLinksCount > 0) {
         showToast(`已重命名并自动更新 ${updatedLinksCount} 篇笔记中的双链`);
     } else if (isFullPath) {
         showToast(`已重命名为「${notePathWithoutExt(nextPath)}」`);
@@ -889,6 +973,7 @@ async function deleteNoteById(noteId) {
     const target = vaultNotes.find(n => n.id === noteId);
     if (!target) return;
     const deletingActive = target.id === activeNoteId;
+    const deletedFromFolder = noteFolder(target.path);
     const now = Date.now();
     target.deletedAt = now;
     target.updatedAt = now;
@@ -896,6 +981,7 @@ async function deleteNoteById(noteId) {
     await db.patchNote(target.id, { deletedAt: now, updatedAt: now, dirty: true });
 
     vaultNotes = vaultNotes.filter(n => n.id !== target.id);
+    if (deletedFromFolder) addExplicitFolder(deletedFromFolder);
     pendingConflictMap.delete(target.id);
     linkIndex = buildLinkIndex(vaultNotes);
     sync?.markDirty();
@@ -931,18 +1017,30 @@ function getNotesInFolder(folderPath) {
 }
 
 function collectAllFolderPaths() {
-    const set = new Set();
-    for (const n of vaultNotes) {
-        const folder = noteFolder(n.path);
-        if (!folder) continue;
-        const parts = folder.split('/');
+    const map = new Map();
+    const addAncestors = (folderPath) => {
+        const clean = normalizeFolderPath(folderPath);
+        if (!clean) return;
+        const parts = clean.split('/');
         let acc = '';
         for (const part of parts) {
             acc = acc ? `${acc}/${part}` : part;
-            set.add(acc);
+            const key = acc.toLowerCase();
+            if (!map.has(key)) map.set(key, acc);
         }
+    };
+    for (const n of vaultNotes) {
+        addAncestors(noteFolder(n.path));
     }
-    return [...set];
+    for (const f of getVaultExplicitFolders(activeVaultId)) {
+        addAncestors(f);
+    }
+    return [...map.values()];
+}
+
+function getSubfoldersInFolder(folderPath) {
+    const prefixLower = `${folderPath.toLowerCase()}/`;
+    return collectAllFolderPaths().filter(f => f.toLowerCase().startsWith(prefixLower));
 }
 
 function setAllFoldersCollapsed(collapsed) {
@@ -958,31 +1056,105 @@ function setAllFoldersCollapsed(collapsed) {
     renderSidebarTree();
 }
 
-async function promptRenameFolder(oldFolderPath) {
-    const targets = getNotesInFolder(oldFolderPath);
-    if (!targets.length) return;
-    const lastSlash = oldFolderPath.lastIndexOf('/');
-    const rawNext = await askPrompt({
-        title: '重命名文件夹',
-        desc: `将同步更新该文件夹下 ${targets.length} 篇笔记的路径与相关双链。`,
-        value: oldFolderPath,
-        placeholder: '例如：工作/项目',
-        okText: '重命名',
-        selectStart: lastSlash >= 0 ? lastSlash + 1 : 0,
-        selectEnd: oldFolderPath.length,
+function setSubtreeCollapsed(folderPath, collapsed) {
+    const targets = [folderPath, ...getSubfoldersInFolder(folderPath)];
+    const next = { ...(settings.collapsedFolders || {}) };
+    for (const folder of targets) {
+        const key = `${activeVaultId}/${folder}`;
+        if (collapsed) next[key] = true;
+        else delete next[key];
+    }
+    saveSettingsPatch({ collapsedFolders: next });
+    renderSidebarTree();
+}
+
+function revealFolderInSidebar(folderPath) {
+    const clean = normalizeFolderPath(folderPath);
+    if (!clean) return;
+    if (filterQuery) {
+        filterQuery = '';
+        els.sidebarFilter.value = '';
+        els.btnFilterClear.hidden = true;
+    }
+    if (isMobileLayout()) toggleSidebar(true);
+    else if (!settings.sidebarOpen) toggleSidebar(true);
+    expandFolderPath(clean, { includeSelf: true });
+    renderSidebarTree();
+    requestAnimationFrame(() => {
+        const row = [...els.fileTree.querySelectorAll('[data-folder-path]')]
+            .find(el => el.dataset.folderPath === clean);
+        if (!row) return;
+        row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        row.classList.remove('is-revealed');
+        void row.offsetWidth;
+        row.classList.add('is-revealed');
+        setTimeout(() => row.classList.remove('is-revealed'), 1100);
     });
-    if (rawNext === null) return;
-    const nextFolder = normalizeFolderPath(rawNext);
+}
+
+async function promptCreateFolder(parentFolder = '') {
+    const cleanParent = normalizeFolderPath(parentFolder);
+    const rawInput = await askPrompt({
+        title: cleanParent ? '新建子文件夹' : '新建文件夹',
+        desc: cleanParent
+            ? `将在「${cleanParent}」下创建目录，支持使用「/」一次创建多级子目录。`
+            : '支持使用「/」一次创建多级目录（例如：工作/项目/2026）。',
+        value: '',
+        placeholder: cleanParent ? '例如：子目录 或 2026/Q1' : '例如：工作/项目',
+        okText: '创建',
+    });
+    if (rawInput === null) return '';
+    const rel = normalizeFolderPath(rawInput);
+    if (!rel) {
+        showToast('请输入有效的文件夹名称', 'warn');
+        return '';
+    }
+    const candidate = cleanParent ? `${cleanParent}/${rel}` : rel;
+    const fullPath = resolveExistingFolderCasing(candidate);
+    const existingLower = new Set(collectAllFolderPaths().map(f => f.toLowerCase()));
+    if (existingLower.has(fullPath.toLowerCase())) {
+        revealFolderInSidebar(fullPath);
+        showToast(`文件夹「${fullPath}」已存在`);
+        return fullPath;
+    }
+    addExplicitFolder(fullPath);
+    expandFolderPath(fullPath, { includeSelf: true });
+    renderSidebarTree();
+    revealFolderInSidebar(fullPath);
+    showToast(`已创建文件夹「${fullPath}」`);
+    return fullPath;
+}
+
+async function moveNoteToFolder(noteId, targetFolderPath = '') {
+    const note = vaultNotes.find(n => n.id === noteId);
+    if (!note) return false;
+    const cleanTarget = normalizeFolderPath(targetFolderPath);
+    const currentFolder = noteFolder(note.path);
+    if (currentFolder === cleanTarget) return false;
+    const baseName = noteDisplayName(note.path);
+    const nextPath = cleanTarget ? `${cleanTarget}/${baseName}` : baseName;
+    return renameNoteById(noteId, nextPath, { isFullPath: true, isMove: true });
+}
+
+async function renameOrMoveFolder(oldFolderPath, rawNextFolder, { toastPrefix = '已重命名文件夹' } = {}) {
+    const cleanOld = normalizeFolderPath(oldFolderPath);
+    if (!cleanOld) return false;
+    const nextFolder = normalizeFolderPath(rawNextFolder);
     if (!nextFolder) {
         showToast('文件夹名称无效', 'warn');
-        return;
+        return false;
     }
-    if (nextFolder === oldFolderPath) return;
+    if (nextFolder === cleanOld) return false;
+
+    const oldLower = cleanOld.toLowerCase();
+    const nextLower = nextFolder.toLowerCase();
+    if (nextLower.startsWith(`${oldLower}/`)) {
+        showToast('不能将文件夹移动到自身或其子目录中', 'warn');
+        return false;
+    }
 
     await flushPendingSave();
-    const currentTargets = getNotesInFolder(oldFolderPath);
-    if (!currentTargets.length) return;
-
+    const currentTargets = getNotesInFolder(cleanOld);
     const targetIds = new Set(currentTargets.map(n => n.id));
     const existingLower = new Set(
         vaultNotes
@@ -992,68 +1164,100 @@ async function promptRenameFolder(oldFolderPath) {
 
     const moves = [];
     for (const note of currentTargets) {
-        const rel = note.path.slice(oldFolderPath.length + 1);
+        const rel = note.path.slice(cleanOld.length + 1);
         const nextPath = normalizeNotePath(`${nextFolder}/${rel}`);
-        const nextLower = nextPath.toLowerCase();
-        if (existingLower.has(nextLower)) {
+        const nextPathLower = nextPath.toLowerCase();
+        if (existingLower.has(nextPathLower)) {
             showToast(`目标目录已存在同名笔记「${notePathWithoutExt(nextPath)}」`, 'warn');
-            return;
+            return false;
         }
-        existingLower.add(nextLower);
+        existingLower.add(nextPathLower);
         moves.push({ note, oldPath: note.path, nextPath });
-    }
-
-    const now = Date.now();
-    const patchMap = new Map();
-    const mergePatch = (id, partial) => {
-        patchMap.set(id, { ...(patchMap.get(id) || {}), ...partial });
-    };
-
-    for (const { note, nextPath } of moves) {
-        note.path = nextPath;
-        note.updatedAt = now;
-        note.dirty = true;
-        mergePatch(note.id, { path: nextPath, updatedAt: now, dirty: true });
     }
 
     let updatedLinksCount = 0;
     let activeContentChanged = false;
-    for (const other of vaultNotes) {
-        let content = other.content;
-        let changed = false;
-        for (const { note, oldPath, nextPath } of moves) {
-            if (other.id === note.id) continue;
-            const rewritten = rewriteWikilinksOnRename(content, oldPath, nextPath);
-            if (rewritten.changed) {
-                content = rewritten.content;
-                changed = true;
+
+    if (moves.length) {
+        const now = Date.now();
+        const patchMap = new Map();
+        const mergePatch = (id, partial) => {
+            patchMap.set(id, { ...(patchMap.get(id) || {}), ...partial });
+        };
+
+        for (const { note, nextPath } of moves) {
+            note.path = nextPath;
+            note.updatedAt = now;
+            note.dirty = true;
+            mergePatch(note.id, { path: nextPath, updatedAt: now, dirty: true });
+        }
+
+        for (const other of vaultNotes) {
+            let content = other.content;
+            let changed = false;
+            for (const { note, oldPath, nextPath } of moves) {
+                if (other.id === note.id) continue;
+                const rewritten = rewriteWikilinksOnRename(content, oldPath, nextPath);
+                if (rewritten.changed) {
+                    content = rewritten.content;
+                    changed = true;
+                }
+            }
+            if (changed) {
+                other.content = content;
+                other.contentHash = await sha256Hex(content);
+                other.updatedAt = now;
+                other.dirty = true;
+                mergePatch(other.id, {
+                    content: other.content,
+                    contentHash: other.contentHash,
+                    updatedAt: now,
+                    dirty: true,
+                });
+                updatedLinksCount++;
+                if (other.id === activeNoteId) activeContentChanged = true;
             }
         }
-        if (changed) {
-            other.content = content;
-            other.contentHash = await sha256Hex(content);
-            other.updatedAt = now;
-            other.dirty = true;
-            mergePatch(other.id, {
-                content: other.content,
-                contentHash: other.contentHash,
-                updatedAt: now,
-                dirty: true,
-            });
-            updatedLinksCount++;
-            if (other.id === activeNoteId) activeContentChanged = true;
+
+        const notePatches = [...patchMap.entries()].map(([id, patch]) => ({ id, patch }));
+        const savedNotes = await db.patchNotes(notePatches);
+        const savedById = new Map(savedNotes.map(n => [n.id, n]));
+        for (const item of vaultNotes) {
+            const s = savedById.get(item.id);
+            if (s) Object.assign(item, s);
         }
     }
 
-    const notePatches = [...patchMap.entries()].map(([id, patch]) => ({ id, patch }));
-    const savedNotes = await db.patchNotes(notePatches);
-    const savedById = new Map(savedNotes.map(n => [n.id, n]));
-    for (const item of vaultNotes) {
-        const s = savedById.get(item.id);
-        if (s) Object.assign(item, s);
+    // Update explicit folders: rename old subtree, preserve old parent, ensure new path + ancestors
+    const oldParent = noteFolder(cleanOld);
+    const oldPrefixLower = `${oldLower}/`;
+    const nextExplicit = [];
+    for (const f of getVaultExplicitFolders(activeVaultId)) {
+        const fl = f.toLowerCase();
+        if (fl === oldLower) {
+            nextExplicit.push(nextFolder);
+        } else if (fl.startsWith(oldPrefixLower)) {
+            nextExplicit.push(`${nextFolder}${f.slice(cleanOld.length)}`);
+        } else {
+            nextExplicit.push(f);
+        }
     }
+    if (oldParent && oldParent.toLowerCase() !== nextLower) {
+        let acc = '';
+        for (const seg of oldParent.split('/')) {
+            acc = acc ? `${acc}/${seg}` : seg;
+            nextExplicit.push(acc);
+        }
+    }
+    let nextAcc = '';
+    for (const seg of nextFolder.split('/')) {
+        nextAcc = nextAcc ? `${nextAcc}/${seg}` : seg;
+        nextExplicit.push(nextAcc);
+    }
+    setVaultExplicitFolders(nextExplicit);
 
-    const oldPrefixKey = `${activeVaultId}/${oldFolderPath}`;
+    // Update collapsed states
+    const oldPrefixKey = `${activeVaultId}/${cleanOld}`;
     const nextCollapsed = { ...(settings.collapsedFolders || {}) };
     let collapsedChanged = false;
     for (const key of Object.keys(nextCollapsed)) {
@@ -1067,9 +1271,12 @@ async function promptRenameFolder(oldFolderPath) {
     if (collapsedChanged) {
         saveSettingsPatch({ collapsedFolders: nextCollapsed });
     }
+    expandFolderPath(nextFolder, { includeSelf: false });
 
-    linkIndex = buildLinkIndex(vaultNotes);
-    sync?.markDirty();
+    if (moves.length) {
+        linkIndex = buildLinkIndex(vaultNotes);
+        sync?.markDirty();
+    }
 
     const activeNote = getActiveNote();
     renderSidebarTree();
@@ -1086,41 +1293,78 @@ async function promptRenameFolder(oldFolderPath) {
     }
 
     if (updatedLinksCount > 0) {
-        showToast(`已重命名文件夹并更新 ${updatedLinksCount} 篇笔记中的双链`);
+        showToast(`${toastPrefix}并更新 ${updatedLinksCount} 篇笔记中的双链`);
     } else {
-        showToast(`文件夹已重命名为「${nextFolder}」`);
+        showToast(`${toastPrefix}至「${nextFolder}」`);
     }
+    return true;
+}
+
+async function promptRenameFolder(oldFolderPath) {
+    const targets = getNotesInFolder(oldFolderPath);
+    const subfolders = getSubfoldersInFolder(oldFolderPath);
+    const lastSlash = oldFolderPath.lastIndexOf('/');
+    let desc = '输入新名称；包含「/」可移动到任意多级目录（如 工作/项目/2026）。';
+    if (targets.length > 0) {
+        desc = `将同步更新该目录下 ${targets.length} 篇笔记的路径与相关双链；包含「/」可移动目录位置。`;
+    } else if (subfolders.length > 0) {
+        desc = `将同步移动其下 ${subfolders.length} 个子目录；包含「/」可更改层级位置。`;
+    }
+    const rawNext = await askPrompt({
+        title: '重命名 / 移动文件夹',
+        desc,
+        value: oldFolderPath,
+        placeholder: '例如：工作/项目',
+        okText: '保存',
+        selectStart: lastSlash >= 0 ? lastSlash + 1 : 0,
+        selectEnd: oldFolderPath.length,
+    });
+    if (rawNext === null) return;
+    await renameOrMoveFolder(oldFolderPath, rawNext, { toastPrefix: '文件夹已更新' });
 }
 
 async function deleteFolder(folderPath) {
-    const targets = getNotesInFolder(folderPath);
-    if (!targets.length) return;
-    const folderName = folderPath.includes('/') ? folderPath.slice(folderPath.lastIndexOf('/') + 1) : folderPath;
-    const ok = await askConfirm({
-        title: `删除文件夹「${folderName}」？`,
-        desc: `将删除该文件夹及其下共 ${targets.length} 篇笔记（同步后其他设备也会移除）。`,
-        okText: '删除文件夹',
-        danger: true,
-    });
-    if (!ok) return;
+    const clean = normalizeFolderPath(folderPath);
+    if (!clean) return;
+    const targets = getNotesInFolder(clean);
+    const subfolders = getSubfoldersInFolder(clean);
+    const folderName = clean.includes('/') ? clean.slice(clean.lastIndexOf('/') + 1) : clean;
+
+    if (targets.length > 0 || subfolders.length > 0) {
+        const descParts = [];
+        if (subfolders.length > 0) descParts.push(`${subfolders.length} 个子文件夹`);
+        if (targets.length > 0) descParts.push(`${targets.length} 篇笔记`);
+        const ok = await askConfirm({
+            title: `删除文件夹「${folderName}」？`,
+            desc: `将删除该文件夹及其下共 ${descParts.join('和 ')}${targets.length > 0 ? '（同步后其他设备也会移除）' : ''}。`,
+            okText: '删除文件夹',
+            danger: true,
+        });
+        if (!ok) return;
+    }
 
     await flushPendingSave();
-    const currentTargets = getNotesInFolder(folderPath);
-    if (!currentTargets.length) return;
+    const currentTargets = getNotesInFolder(clean);
     const targetIds = new Set(currentTargets.map(n => n.id));
     const deletingActive = targetIds.has(activeNoteId);
 
-    const now = Date.now();
-    const patches = currentTargets.map(n => ({
-        id: n.id,
-        patch: { deletedAt: now, updatedAt: now, dirty: true },
-    }));
-    await db.patchNotes(patches);
+    if (currentTargets.length > 0) {
+        const now = Date.now();
+        const patches = currentTargets.map(n => ({
+            id: n.id,
+            patch: { deletedAt: now, updatedAt: now, dirty: true },
+        }));
+        await db.patchNotes(patches);
 
-    vaultNotes = vaultNotes.filter(n => !targetIds.has(n.id));
-    for (const id of targetIds) pendingConflictMap.delete(id);
+        vaultNotes = vaultNotes.filter(n => !targetIds.has(n.id));
+        for (const id of targetIds) pendingConflictMap.delete(id);
+    }
 
-    const prefixKey = `${activeVaultId}/${folderPath}`;
+    const parentFolder = noteFolder(clean);
+    removeExplicitFolderTree(clean);
+    if (parentFolder) addExplicitFolder(parentFolder);
+
+    const prefixKey = `${activeVaultId}/${clean}`;
     const nextCollapsed = { ...(settings.collapsedFolders || {}) };
     let collapsedChanged = false;
     for (const key of Object.keys(nextCollapsed)) {
@@ -1131,8 +1375,10 @@ async function deleteFolder(folderPath) {
     }
     if (collapsedChanged) saveSettingsPatch({ collapsedFolders: nextCollapsed });
 
-    linkIndex = buildLinkIndex(vaultNotes);
-    sync?.markDirty();
+    if (currentTargets.length > 0) {
+        linkIndex = buildLinkIndex(vaultNotes);
+        sync?.markDirty();
+    }
 
     if (deletingActive) {
         const next = [...vaultNotes].sort((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -1148,7 +1394,11 @@ async function deleteFolder(folderPath) {
         renderLinksDock();
     }
     updateNavButtons();
-    showToast(`已删除文件夹及 ${currentTargets.length} 篇笔记`);
+    if (currentTargets.length > 0) {
+        showToast(`已删除文件夹及 ${currentTargets.length} 篇笔记`);
+    } else {
+        showToast(`已删除文件夹「${folderName}」`);
+    }
 }
 
 /* ---------- Auto-save & Rendering ---------- */
@@ -1211,9 +1461,20 @@ function renderTitleBar(note) {
     }
     els.notePathBar.hidden = false;
     const folder = noteFolder(note.path);
-    els.noteFolderCrumb.textContent = folder ? `${folder} / ` : '';
+    if (folder) {
+        const segments = folder.split('/');
+        let acc = '';
+        els.noteFolderCrumb.innerHTML = segments.map(seg => {
+            acc = acc ? `${acc}/${seg}` : seg;
+            return `<button type="button" class="crumb-seg" data-crumb-folder="${escapeHtml(acc)}" title="在文件树中定位「${escapeHtml(acc)}」">${escapeHtml(seg)}</button><span class="crumb-sep" aria-hidden="true">/</span>`;
+        }).join('');
+        els.noteFolderCrumb.hidden = false;
+    } else {
+        els.noteFolderCrumb.innerHTML = '';
+        els.noteFolderCrumb.hidden = true;
+    }
     els.noteTitleInput.value = noteDisplayName(note.path);
-    els.noteTitleInput.title = `${note.path}（点击修改名称，输入 文件夹/名称 可移动目录）`;
+    els.noteTitleInput.title = `${note.path}（点击修改名称，输入 目录/子目录/名称 可移动位置）`;
 }
 
 function updateNoteMetaStat(text) {
@@ -1376,42 +1637,55 @@ function renderSidebarTree() {
         return;
     }
 
-    if (!vaultNotes.length) {
-        els.fileTree.innerHTML = '<div class="tree-empty">当前 Vault 还没有笔记，按 ⌘K 或点击 + 创建</div>';
+    const explicitFolders = getVaultExplicitFolders(activeVaultId);
+    if (!vaultNotes.length && !explicitFolders.length) {
+        els.fileTree.innerHTML = '<div class="tree-empty">当前 Vault 还没有笔记，按 ⌘K 或点击顶部按钮新建笔记或文件夹</div>';
         return;
     }
 
-    const tree = buildFolderTree(vaultNotes);
-    const parts = [];
+    const tree = buildFolderTree(vaultNotes, explicitFolders);
 
-    const renderNode = (node, depth) => {
-        const indent = depth * 14;
+    const renderChildrenHtml = (node) => {
+        const parts = [];
         for (const folder of node.sortedFolders) {
             const key = `${activeVaultId}/${folder.path}`;
             const collapsed = Boolean(settings.collapsedFolders?.[key]);
+            const isEmpty = folder.sortedFolders.length === 0 && folder.notes.length === 0;
+            const folderIcon = collapsed ? '#i-folder' : '#i-folder-open';
+            const childrenHtml = collapsed
+                ? ''
+                : `<div class="tree-folder-children" data-folder-drop="${escapeHtml(folder.path)}">${
+                    isEmpty
+                        ? `<div class="tree-folder-empty" data-folder-drop="${escapeHtml(folder.path)}">空文件夹</div>`
+                        : renderChildrenHtml(folder)
+                }</div>`;
             parts.push(
-                `<button type="button" class="tree-folder-row${collapsed ? '' : ' is-open'}" data-folder-key="${escapeHtml(key)}" data-folder-path="${escapeHtml(folder.path)}" style="padding-left:${8 + indent}px">
-                    <svg class="folder-chevron"><use href="#i-chevron-right"/></svg>
-                    <svg class="folder-ico"><use href="#i-folder"/></svg>
-                    <span class="tree-label">${escapeHtml(folder.name)}</span>
-                </button>`
+                `<div class="tree-folder-group" data-folder-group="${escapeHtml(folder.path)}">
+                    <div class="tree-folder-row${collapsed ? '' : ' is-open'}" role="button" tabindex="0" draggable="true" data-folder-key="${escapeHtml(key)}" data-folder-path="${escapeHtml(folder.path)}" title="${escapeHtml(folder.path)}">
+                        <svg class="folder-chevron"><use href="#i-chevron-right"/></svg>
+                        <svg class="folder-ico"><use href="${folderIcon}"/></svg>
+                        <span class="tree-label">${escapeHtml(folder.name)}</span>
+                        <button type="button" class="tree-more-btn" data-folder-menu="${escapeHtml(folder.path)}" title="文件夹操作" aria-label="文件夹操作"><svg><use href="#i-more"/></svg></button>
+                    </div>
+                    ${childrenHtml}
+                </div>`
             );
-            if (!collapsed) renderNode(folder, depth + 1);
         }
         for (const note of node.notes) {
             const active = note.id === activeNoteId ? ' is-active' : '';
             parts.push(
-                `<button type="button" class="tree-note-row${active}" data-note-id="${escapeHtml(note.id)}" style="padding-left:${8 + indent + (depth > 0 ? 14 : 0)}px">
+                `<div class="tree-note-row${active}" role="button" tabindex="0" draggable="true" data-note-id="${escapeHtml(note.id)}" title="${escapeHtml(notePathWithoutExt(note.path))}">
                     <svg class="file-ico"><use href="#i-file"/></svg>
                     <span class="tree-label">${escapeHtml(noteDisplayName(note.path))}</span>
                     ${note.dirty ? '<span class="tree-dirty-dot" title="有本地未同步更改"></span>' : ''}
-                </button>`
+                    <button type="button" class="tree-more-btn" data-note-menu="${escapeHtml(note.id)}" title="笔记操作" aria-label="笔记操作"><svg><use href="#i-more"/></svg></button>
+                </div>`
             );
         }
+        return parts.join('');
     };
 
-    renderNode(tree, 0);
-    els.fileTree.innerHTML = parts.join('');
+    els.fileTree.innerHTML = renderChildrenHtml(tree);
 }
 
 /* ---------- Quick Switcher (Cmd/Ctrl + K or O) ---------- */
@@ -1738,6 +2012,15 @@ async function deleteVault(vaultId) {
         .map(n => ({ id: n.id, patch: { deletedAt: now, updatedAt: now, dirty: true } }));
     if (tombstonePatches.length) await db.patchNotes(tombstonePatches);
 
+    const nextFoldersByVault = { ...(settings.foldersByVault || {}) };
+    delete nextFoldersByVault[vaultId];
+    const nextCollapsed = { ...(settings.collapsedFolders || {}) };
+    const vaultPrefix = `${vaultId}/`;
+    for (const key of Object.keys(nextCollapsed)) {
+        if (key.startsWith(vaultPrefix)) delete nextCollapsed[key];
+    }
+    saveSettingsPatch({ foldersByVault: nextFoldersByVault, collapsedFolders: nextCollapsed });
+
     sync?.markDirty();
     els.vaultModal.hidden = true;
 
@@ -1880,6 +2163,7 @@ async function exportCurrentVaultJson() {
         format: 'mini_ob_vault_v1',
         exportedAt: new Date().toISOString(),
         vault: { name: vault.name },
+        folders: getVaultExplicitFolders(activeVaultId),
         notes: vaultNotes.map(n => ({
             path: n.path,
             content: n.content,
@@ -1897,14 +2181,17 @@ async function exportCurrentVaultJson() {
     showToast(`已导出「${vault.name}」（${vaultNotes.length} 篇笔记）`);
 }
 
-async function importMarkdownFiles(fileList) {
+async function importMarkdownFiles(fileList, targetFolder = '') {
     const files = [...(fileList || [])];
     if (!files.length) return;
+    const cleanTarget = normalizeFolderPath(targetFolder);
     let count = 0;
     let lastId = '';
     for (const file of files) {
         const text = await file.text();
-        const path = makeUniquePath(file.name);
+        const relName = file.webkitRelativePath ? file.webkitRelativePath : file.name;
+        const rawPath = cleanTarget ? `${cleanTarget}/${relName}` : relName;
+        const path = makeUniquePath(rawPath);
         const now = Date.now();
         const note = {
             id: uid(),
@@ -1923,6 +2210,7 @@ async function importMarkdownFiles(fileList) {
         };
         await db.putNote(note);
         vaultNotes.push(note);
+        expandFoldersForPath(path);
         lastId = note.id;
         count++;
     }
@@ -1930,7 +2218,9 @@ async function importMarkdownFiles(fileList) {
         linkIndex = buildLinkIndex(vaultNotes);
         sync?.markDirty();
         await selectNote(lastId, { recordHistory: true });
-        showToast(`已导入 ${count} 个 Markdown 文件`);
+        showToast(cleanTarget
+            ? `已导入 ${count} 个 Markdown 文件至「${cleanTarget}」`
+            : `已导入 ${count} 个 Markdown 文件`);
     }
 }
 
@@ -1944,9 +2234,13 @@ async function importVaultJson(file) {
         return;
     }
     const incoming = Array.isArray(parsed?.notes) ? parsed.notes : [];
-    if (!incoming.length) {
-        showToast('备份中没有可导入的笔记', 'warn');
+    const incomingFolders = Array.isArray(parsed?.folders) ? parsed.folders : [];
+    if (!incoming.length && !incomingFolders.length) {
+        showToast('备份中没有可导入的笔记或目录', 'warn');
         return;
+    }
+    for (const folder of incomingFolders) {
+        addExplicitFolder(folder);
     }
     const now = Date.now();
     const created = [];
@@ -1977,6 +2271,9 @@ async function importVaultJson(file) {
         sync?.markDirty();
         await selectNote(created[0].id, { recordHistory: true });
         showToast(`已导入 ${created.length} 篇笔记至当前 Vault`);
+    } else if (incomingFolders.length) {
+        renderSidebarTree();
+        showToast(`已导入 ${incomingFolders.length} 个目录至当前 Vault`);
     }
 }
 
@@ -2028,10 +2325,17 @@ function bindEvents() {
     els.sidebarScrim.addEventListener('click', () => closeMobileDrawers());
     $('btn-vault-menu').addEventListener('click', () => openVaultModal());
     $('btn-new-note').addEventListener('click', () => createNote());
+    $('btn-new-folder').addEventListener('click', () => promptCreateFolder());
     $('btn-empty-new').addEventListener('click', () => createNote());
     $('btn-quick-open-side').addEventListener('click', () => openSwitcher());
     $('btn-quick-open-top').addEventListener('click', () => openSwitcher());
     $('btn-empty-quick').addEventListener('click', () => openSwitcher());
+
+    // Topbar clickable folder breadcrumb
+    els.noteFolderCrumb.addEventListener('click', (e) => {
+        const seg = e.target.closest('[data-crumb-folder]');
+        if (seg) revealFolderInSidebar(seg.dataset.crumbFolder);
+    });
 
     // History navigation
     els.btnHistBack.addEventListener('click', () => navigateHistory(-1));
@@ -2050,8 +2354,97 @@ function bindEvents() {
         renderSidebarTree();
     });
 
-    // File tree clicks
+    const openNoteContextMenu = (x, y, noteId, anchorEl) => {
+        if (!vaultNotes.some(n => n.id === noteId)) return;
+        openContextMenu(x, y, [
+            { label: '重命名 / 移动', icon: '#i-edit', run: () => promptRenameNote(noteId) },
+            { label: '创建副本', icon: '#i-copy', run: () => duplicateNoteById(noteId) },
+            { label: '复制双链 [[...]]', icon: '#i-link', run: () => copyNoteWikilink(noteId) },
+            { label: '导出为 .md', icon: '#i-download', run: () => exportNoteMarkdown(noteId) },
+            { type: 'sep' },
+            { label: '删除笔记', icon: '#i-trash', danger: true, run: () => deleteNoteById(noteId) },
+        ], anchorEl);
+    };
+
+    const openFolderContextMenu = (x, y, folderPath, anchorEl) => {
+        const hasSubfolders = getSubfoldersInFolder(folderPath).length > 0;
+        const items = [
+            { label: '在此新建笔记', icon: '#i-plus', run: () => createNote(`${folderPath}/未命名笔记`) },
+            { label: '新建子文件夹', icon: '#i-folder-plus', run: () => promptCreateFolder(folderPath) },
+            {
+                label: '导入 .md 文件到此',
+                icon: '#i-upload',
+                run: () => {
+                    pendingImportFolder = folderPath;
+                    els.mdFileInput.click();
+                },
+            },
+            { type: 'sep' },
+            { label: '重命名 / 移动文件夹', icon: '#i-edit', run: () => promptRenameFolder(folderPath) },
+        ];
+        if (hasSubfolders) {
+            items.push(
+                { label: '展开全部子目录', icon: '#i-folder-open', run: () => setSubtreeCollapsed(folderPath, false) },
+                { label: '折叠全部子目录', icon: '#i-folder', run: () => setSubtreeCollapsed(folderPath, true) },
+            );
+        }
+        items.push(
+            { type: 'sep' },
+            { label: '删除文件夹', icon: '#i-trash', danger: true, run: () => deleteFolder(folderPath) },
+        );
+        openContextMenu(x, y, items, anchorEl);
+    };
+
+    const openEmptyTreeContextMenu = (x, y) => {
+        const hasFolders = collectAllFolderPaths().length > 0;
+        const emptyItems = [
+            { label: '新建笔记', icon: '#i-plus', run: () => createNote() },
+            { label: '新建文件夹', icon: '#i-folder-plus', run: () => promptCreateFolder() },
+            {
+                label: '导入 .md 文件',
+                icon: '#i-upload',
+                run: () => {
+                    pendingImportFolder = '';
+                    els.mdFileInput.click();
+                },
+            },
+        ];
+        if (hasFolders) {
+            emptyItems.push(
+                { type: 'sep' },
+                { label: '展开全部文件夹', icon: '#i-folder-open', run: () => setAllFoldersCollapsed(false) },
+                { label: '折叠全部文件夹', icon: '#i-folder', run: () => setAllFoldersCollapsed(true) },
+            );
+        }
+        openContextMenu(x, y, emptyItems, null);
+    };
+
+    const toggleFolderRow = (folderKey) => {
+        const next = { ...(settings.collapsedFolders || {}) };
+        if (next[folderKey]) delete next[folderKey];
+        else next[folderKey] = true;
+        saveSettingsPatch({ collapsedFolders: next });
+        renderSidebarTree();
+    };
+
+    // File tree clicks (notes, folders, and ⋯ menu buttons)
     els.fileTree.addEventListener('click', (e) => {
+        const noteMenuBtn = e.target.closest('[data-note-menu]');
+        if (noteMenuBtn) {
+            e.stopPropagation();
+            const rect = noteMenuBtn.getBoundingClientRect();
+            const row = noteMenuBtn.closest('[data-note-id]');
+            openNoteContextMenu(rect.right - 160, rect.bottom + 4, noteMenuBtn.dataset.noteMenu, row);
+            return;
+        }
+        const folderMenuBtn = e.target.closest('[data-folder-menu]');
+        if (folderMenuBtn) {
+            e.stopPropagation();
+            const rect = folderMenuBtn.getBoundingClientRect();
+            const row = folderMenuBtn.closest('[data-folder-path]');
+            openFolderContextMenu(rect.right - 160, rect.bottom + 4, folderMenuBtn.dataset.folderMenu, row);
+            return;
+        }
         const noteBtn = e.target.closest('[data-note-id]');
         if (noteBtn) {
             selectNote(noteBtn.dataset.noteId, { recordHistory: true });
@@ -2059,12 +2452,24 @@ function bindEvents() {
         }
         const folderBtn = e.target.closest('[data-folder-key]');
         if (folderBtn) {
-            const key = folderBtn.dataset.folderKey;
-            const next = { ...(settings.collapsedFolders || {}) };
-            if (next[key]) delete next[key];
-            else next[key] = true;
-            saveSettingsPatch({ collapsedFolders: next });
-            renderSidebarTree();
+            toggleFolderRow(folderBtn.dataset.folderKey);
+        }
+    });
+
+    // Keyboard activation for tree rows
+    els.fileTree.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        if (e.target.closest('button')) return;
+        const noteRow = e.target.closest('[data-note-id]');
+        if (noteRow) {
+            e.preventDefault();
+            selectNote(noteRow.dataset.noteId, { recordHistory: true });
+            return;
+        }
+        const folderRow = e.target.closest('[data-folder-key]');
+        if (folderRow) {
+            e.preventDefault();
+            toggleFolderRow(folderRow.dataset.folderKey);
         }
     });
 
@@ -2073,44 +2478,194 @@ function bindEvents() {
         e.preventDefault();
         const noteBtn = e.target.closest('[data-note-id]');
         if (noteBtn) {
-            const noteId = noteBtn.dataset.noteId;
-            if (!vaultNotes.some(n => n.id === noteId)) return;
-            openContextMenu(e.clientX, e.clientY, [
-                { label: '重命名 / 移动', icon: '#i-edit', run: () => promptRenameNote(noteId) },
-                { label: '创建副本', icon: '#i-copy', run: () => duplicateNoteById(noteId) },
-                { label: '复制双链 [[...]]', icon: '#i-link', run: () => copyNoteWikilink(noteId) },
-                { label: '导出为 .md', icon: '#i-download', run: () => exportNoteMarkdown(noteId) },
-                { type: 'sep' },
-                { label: '删除笔记', icon: '#i-trash', danger: true, run: () => deleteNoteById(noteId) },
-            ], noteBtn);
+            openNoteContextMenu(e.clientX, e.clientY, noteBtn.dataset.noteId, noteBtn);
             return;
         }
 
         const folderBtn = e.target.closest('[data-folder-path]');
         if (folderBtn) {
-            const folderPath = folderBtn.dataset.folderPath;
-            openContextMenu(e.clientX, e.clientY, [
-                { label: '在此新建笔记', icon: '#i-plus', run: () => createNote(`${folderPath}/未命名笔记`) },
-                { label: '重命名文件夹', icon: '#i-edit', run: () => promptRenameFolder(folderPath) },
-                { type: 'sep' },
-                { label: '删除文件夹', icon: '#i-trash', danger: true, run: () => deleteFolder(folderPath) },
-            ], folderBtn);
+            openFolderContextMenu(e.clientX, e.clientY, folderBtn.dataset.folderPath, folderBtn);
             return;
         }
 
-        const hasFolders = collectAllFolderPaths().length > 0;
-        const emptyItems = [
-            { label: '新建笔记', icon: '#i-plus', run: () => createNote() },
-            { label: '导入 .md 文件', icon: '#i-upload', run: () => els.mdFileInput.click() },
-        ];
-        if (hasFolders) {
-            emptyItems.push(
-                { type: 'sep' },
-                { label: '展开全部文件夹', icon: '#i-folder', run: () => setAllFoldersCollapsed(false) },
-                { label: '折叠全部文件夹', icon: '#i-folder', run: () => setAllFoldersCollapsed(true) },
-            );
+        const emptyDrop = e.target.closest('[data-folder-drop]');
+        if (emptyDrop) {
+            const folderPath = emptyDrop.dataset.folderDrop;
+            const groupRow = emptyDrop.closest('[data-folder-group]')?.querySelector(':scope > [data-folder-path]') || null;
+            openFolderContextMenu(e.clientX, e.clientY, folderPath, groupRow);
+            return;
         }
-        openContextMenu(e.clientX, e.clientY, emptyItems, null);
+
+        openEmptyTreeContextMenu(e.clientX, e.clientY);
+    });
+
+    // File tree drag & drop (move notes/folders across multi-level directories or drop .md files)
+    let treeDragState = null; // { type: 'note', id } | { type: 'folder', path }
+    let dragExpandTimer = null;
+    let dragExpandTarget = '';
+
+    const clearTreeDropIndicators = () => {
+        clearTimeout(dragExpandTimer);
+        dragExpandTimer = null;
+        dragExpandTarget = '';
+        els.fileTree.classList.remove('is-root-drop-target');
+        els.fileTree.querySelectorAll('.is-drop-target').forEach(el => el.classList.remove('is-drop-target'));
+    };
+
+    const resolveDropTarget = (eventTarget) => {
+        const folderRow = eventTarget.closest('[data-folder-path]');
+        if (folderRow) {
+            return { folderPath: folderRow.dataset.folderPath, highlightEl: folderRow };
+        }
+        const folderGroup = eventTarget.closest('[data-folder-group]');
+        if (folderGroup) {
+            const groupPath = folderGroup.dataset.folderGroup;
+            const groupRow = folderGroup.querySelector(':scope > [data-folder-path]') || folderGroup;
+            return { folderPath: groupPath, highlightEl: groupRow };
+        }
+        return { folderPath: '', highlightEl: null };
+    };
+
+    const canDropTreeItem = (dragItem, targetFolder) => {
+        if (!dragItem) return false;
+        const cleanTarget = normalizeFolderPath(targetFolder);
+        if (dragItem.type === 'note') {
+            const note = vaultNotes.find(n => n.id === dragItem.id);
+            if (!note) return false;
+            return noteFolder(note.path) !== cleanTarget;
+        }
+        if (dragItem.type === 'folder') {
+            const src = normalizeFolderPath(dragItem.path);
+            if (!src) return false;
+            if (noteFolder(src) === cleanTarget) return false;
+            const srcLower = src.toLowerCase();
+            const tgtLower = cleanTarget.toLowerCase();
+            if (tgtLower === srcLower || tgtLower.startsWith(`${srcLower}/`)) return false;
+            return true;
+        }
+        return false;
+    };
+
+    els.fileTree.addEventListener('dragstart', (e) => {
+        if (filterQuery.trim()) {
+            e.preventDefault();
+            return;
+        }
+        const noteRow = e.target.closest('[data-note-id]');
+        if (noteRow) {
+            treeDragState = { type: 'note', id: noteRow.dataset.noteId };
+            noteRow.classList.add('is-dragging');
+            els.fileTree.classList.add('is-tree-dragging');
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('application/x-mini-ob-tree', JSON.stringify(treeDragState));
+            e.dataTransfer.setData('text/plain', noteRow.dataset.noteId);
+            closeContextMenu();
+            return;
+        }
+        const folderRow = e.target.closest('[data-folder-path]');
+        if (folderRow) {
+            treeDragState = { type: 'folder', path: folderRow.dataset.folderPath };
+            folderRow.classList.add('is-dragging');
+            els.fileTree.classList.add('is-tree-dragging');
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('application/x-mini-ob-tree', JSON.stringify(treeDragState));
+            e.dataTransfer.setData('text/plain', folderRow.dataset.folderPath);
+            closeContextMenu();
+        }
+    });
+
+    els.fileTree.addEventListener('dragover', (e) => {
+        const isFileDrop = !treeDragState && [...(e.dataTransfer?.types || [])].includes('Files');
+        if (!treeDragState && !isFileDrop) return;
+
+        const { folderPath, highlightEl } = resolveDropTarget(e.target);
+        if (treeDragState && !canDropTreeItem(treeDragState, folderPath)) {
+            clearTreeDropIndicators();
+            return;
+        }
+
+        e.preventDefault();
+        e.dataTransfer.dropEffect = isFileDrop ? 'copy' : 'move';
+
+        // Highlight drop target
+        els.fileTree.querySelectorAll('.is-drop-target').forEach(el => {
+            if (el !== highlightEl) el.classList.remove('is-drop-target');
+        });
+        if (highlightEl) {
+            highlightEl.classList.add('is-drop-target');
+            els.fileTree.classList.remove('is-root-drop-target');
+        } else {
+            els.fileTree.classList.add('is-root-drop-target');
+        }
+
+        // Auto-expand collapsed folder after brief hover while dragging
+        const hoveredRow = e.target.closest('[data-folder-path]');
+        const hoverPath = hoveredRow ? hoveredRow.dataset.folderPath : '';
+        if (hoverPath && hoveredRow && !hoveredRow.classList.contains('is-open')) {
+            if (dragExpandTarget !== hoverPath) {
+                clearTimeout(dragExpandTimer);
+                dragExpandTarget = hoverPath;
+                const key = hoveredRow.dataset.folderKey;
+                dragExpandTimer = setTimeout(() => {
+                    dragExpandTimer = null;
+                    if (!key || !settings.collapsedFolders?.[key]) return;
+                    const next = { ...(settings.collapsedFolders || {}) };
+                    delete next[key];
+                    saveSettingsPatch({ collapsedFolders: next });
+                    renderSidebarTree();
+                }, 450);
+            }
+        } else if (dragExpandTarget) {
+            clearTimeout(dragExpandTimer);
+            dragExpandTimer = null;
+            dragExpandTarget = '';
+        }
+    });
+
+    els.fileTree.addEventListener('dragleave', (e) => {
+        if (!els.fileTree.contains(e.relatedTarget)) {
+            clearTreeDropIndicators();
+        }
+    });
+
+    els.fileTree.addEventListener('dragend', () => {
+        treeDragState = null;
+        els.fileTree.classList.remove('is-tree-dragging');
+        els.fileTree.querySelectorAll('.is-dragging').forEach(el => el.classList.remove('is-dragging'));
+        clearTreeDropIndicators();
+    });
+
+    els.fileTree.addEventListener('drop', async (e) => {
+        const dragItem = treeDragState;
+        const { folderPath } = resolveDropTarget(e.target);
+        treeDragState = null;
+        els.fileTree.classList.remove('is-tree-dragging');
+        els.fileTree.querySelectorAll('.is-dragging').forEach(el => el.classList.remove('is-dragging'));
+        clearTreeDropIndicators();
+
+        if (dragItem) {
+            e.preventDefault();
+            if (!canDropTreeItem(dragItem, folderPath)) return;
+            if (dragItem.type === 'note') {
+                await moveNoteToFolder(dragItem.id, folderPath);
+            } else if (dragItem.type === 'folder') {
+                const base = dragItem.path.includes('/')
+                    ? dragItem.path.slice(dragItem.path.lastIndexOf('/') + 1)
+                    : dragItem.path;
+                const nextFolder = folderPath ? `${folderPath}/${base}` : base;
+                await renameOrMoveFolder(dragItem.path, nextFolder, { toastPrefix: '已移动文件夹' });
+            }
+            return;
+        }
+
+        const files = e.dataTransfer?.files;
+        if (files && files.length) {
+            const mdFiles = [...files].filter(f => /\.(md|markdown|txt)$/i.test(f.name));
+            if (mdFiles.length) {
+                e.preventDefault();
+                await importMarkdownFiles(mdFiles, folderPath);
+            }
+        }
     });
 
     els.fileTree.addEventListener('scroll', () => {
@@ -2465,6 +3020,7 @@ function bindEvents() {
         if (e.key === SETTINGS_KEY) {
             settings = readSettings();
             applyGlobalSettingsToDom();
+            renderSidebarTree();
         }
     });
     els.setFontSize.addEventListener('change', () => saveSettingsPatch({ fontSize: els.setFontSize.value }));
@@ -2472,10 +3028,15 @@ function bindEvents() {
     els.setBacklinks.addEventListener('change', () => saveSettingsPatch({ showBacklinks: els.setBacklinks.checked }));
 
     $('btn-export-vault').addEventListener('click', () => exportCurrentVaultJson());
-    $('btn-import-md').addEventListener('click', () => els.mdFileInput.click());
+    $('btn-import-md').addEventListener('click', () => {
+        pendingImportFolder = '';
+        els.mdFileInput.click();
+    });
     $('btn-import-json').addEventListener('click', () => els.jsonFileInput.click());
     els.mdFileInput.addEventListener('change', async () => {
-        await importMarkdownFiles(els.mdFileInput.files);
+        const targetFolder = pendingImportFolder;
+        pendingImportFolder = '';
+        await importMarkdownFiles(els.mdFileInput.files, targetFolder);
         els.mdFileInput.value = '';
         refreshSettingsModal();
     });

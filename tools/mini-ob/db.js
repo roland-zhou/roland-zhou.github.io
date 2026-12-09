@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS = {
     activeVaultId: '',
     activeNoteByVault: {},  // { [vaultId]: noteId }
     collapsedFolders: {},   // { [vaultId + '/' + folder]: true }
+    foldersByVault: {},     // { [vaultId]: ['dir', 'dir/sub'] }
 };
 
 /* ---------- Path Helpers ---------- */
@@ -51,22 +52,29 @@ export function noteDisplayName(path) {
     return idx >= 0 ? clean.slice(idx + 1) : clean;
 }
 
+export function normalizeFolderPath(raw) {
+    return String(raw || '')
+        .replace(/\\/g, '/')
+        .replace(/[\x00-\x1f\x7f]/g, '')
+        .split('/')
+        .map(p => p.trim().replace(/[<>:"|?*]/g, ''))
+        .filter(p => p && p !== '.' && p !== '..')
+        .join('/');
+}
+
 export function noteFolder(path) {
     const clean = String(path || '');
     const idx = clean.lastIndexOf('/');
     return idx >= 0 ? clean.slice(0, idx) : '';
 }
 
-export function buildFolderTree(notes) {
+export function buildFolderTree(notes, explicitFolders = []) {
     const root = { name: '', path: '', folders: new Map(), notes: [] };
-    for (const note of notes) {
-        if (note.deletedAt != null) continue;
-        const folderPath = noteFolder(note.path);
-        if (!folderPath) {
-            root.notes.push(note);
-            continue;
-        }
-        const segments = folderPath.split('/');
+
+    const ensureFolderNode = (folderPath) => {
+        const clean = normalizeFolderPath(folderPath);
+        if (!clean) return root;
+        const segments = clean.split('/');
         let node = root;
         let acc = '';
         for (const seg of segments) {
@@ -76,6 +84,17 @@ export function buildFolderTree(notes) {
             }
             node = node.folders.get(seg);
         }
+        return node;
+    };
+
+    for (const folderPath of (explicitFolders || [])) {
+        ensureFolderNode(folderPath);
+    }
+
+    for (const note of notes) {
+        if (note.deletedAt != null) continue;
+        const folderPath = noteFolder(note.path);
+        const node = ensureFolderNode(folderPath);
         node.notes.push(note);
     }
 
@@ -83,11 +102,16 @@ export function buildFolderTree(notes) {
         const sortedFolders = [...node.folders.values()].sort((a, b) =>
             a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' })
         );
-        sortedFolders.forEach(sortTree);
+        let totalNotes = node.notes.length;
+        for (const child of sortedFolders) {
+            sortTree(child);
+            totalNotes += child.totalNotes;
+        }
         node.sortedFolders = sortedFolders;
         node.notes.sort((a, b) =>
             noteDisplayName(a.path).localeCompare(noteDisplayName(b.path), 'zh-CN', { numeric: true, sensitivity: 'base' })
         );
+        node.totalNotes = totalNotes;
         return node;
     };
     return sortTree(root);
@@ -95,10 +119,32 @@ export function buildFolderTree(notes) {
 
 /* ---------- Single Global Settings (localStorage) ---------- */
 
+function cloneFoldersByVault(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    for (const [vid, list] of Object.entries(raw)) {
+        if (!Array.isArray(list)) continue;
+        const seen = new Set();
+        const cleanList = [];
+        for (const item of list) {
+            const norm = normalizeFolderPath(item);
+            if (!norm) continue;
+            const key = norm.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            cleanList.push(norm);
+        }
+        if (cleanList.length) out[vid] = cleanList;
+    }
+    return out;
+}
+
 export function readSettings() {
     try {
         const raw = localStorage.getItem(SETTINGS_KEY);
-        if (!raw) return { ...DEFAULT_SETTINGS, activeNoteByVault: {}, collapsedFolders: {} };
+        if (!raw) {
+            return { ...DEFAULT_SETTINGS, activeNoteByVault: {}, collapsedFolders: {}, foldersByVault: {} };
+        }
         const parsed = JSON.parse(raw);
         const normalizedMode = parsed?.viewMode === 'preview' ? 'preview' : 'live';
         return {
@@ -107,9 +153,10 @@ export function readSettings() {
             viewMode: normalizedMode,
             activeNoteByVault: { ...(parsed?.activeNoteByVault || {}) },
             collapsedFolders: { ...(parsed?.collapsedFolders || {}) },
+            foldersByVault: cloneFoldersByVault(parsed?.foldersByVault),
         };
     } catch {
-        return { ...DEFAULT_SETTINGS, activeNoteByVault: {}, collapsedFolders: {} };
+        return { ...DEFAULT_SETTINGS, activeNoteByVault: {}, collapsedFolders: {}, foldersByVault: {} };
     }
 }
 
