@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
     theme: 'auto',          // 'auto' | 'light' | 'dark'
     fontSize: 'md',         // 'sm' | 'md' | 'lg'
     viewMode: 'live',       // 'live' | 'preview'
+    showInlineTitle: true,  // Obsidian-style inline filename title above note body
     compressImages: true,   // auto-compress large images before saving/uploading
     showBacklinks: true,    // show backlinks panel
     sidebarOpen: true,      // desktop sidebar state

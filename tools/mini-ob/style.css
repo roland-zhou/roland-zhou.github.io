@@ -769,19 +769,22 @@ code {
     border: 1px solid transparent;
     border-radius: 6px;
     background: transparent;
-    font-size: 14.5px;
-    font-weight: 600;
+    color: var(--ink-2);
+    font-size: 13.5px;
+    font-weight: 500;
     outline: none;
-    transition: border-color 0.12s, background 0.12s;
+    transition: border-color 0.12s, background 0.12s, color 0.12s;
 }
 
 .note-title-input:hover {
     background: var(--hover);
+    color: var(--ink);
 }
 
 .note-title-input:focus {
     background: var(--bg);
     border-color: var(--accent);
+    color: var(--ink);
 }
 
 .read-toggle-btn {
@@ -975,18 +978,67 @@ code {
     flex-direction: column;
 }
 
+/* ---------- Obsidian-style Inline Title ---------- */
+
+.inline-title-wrap {
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 28px 28px 0;
+    flex-shrink: 0;
+}
+
+.workspace.hide-inline-title .inline-title-wrap {
+    display: none;
+}
+
+.inline-title {
+    display: block;
+    width: 100%;
+    margin: 0;
+    padding: 0 0 8px;
+    border: 0;
+    outline: none;
+    resize: none;
+    overflow: hidden;
+    background: transparent;
+    color: var(--ink);
+    font-family: inherit;
+    font-size: calc(var(--content-font-size) * 1.9);
+    font-weight: 700;
+    line-height: 1.28;
+    letter-spacing: -0.02em;
+    caret-color: var(--accent);
+    word-break: break-word;
+    white-space: pre-wrap;
+}
+
+.inline-title::placeholder {
+    color: var(--muted);
+    opacity: 0.45;
+    font-weight: 600;
+}
+
+.inline-title-readonly {
+    user-select: text;
+}
+
 /* ---------- Obsidian-style Live Preview Editor ---------- */
 
 .lp-editor {
     position: relative;
-    flex: 1;
-    min-height: 100%;
+    flex: 1 0 auto;
+    min-height: 0;
     outline: none;
     caret-color: var(--accent);
     white-space: pre-wrap;
     word-break: break-word;
     cursor: text;
     padding-bottom: 140px;
+}
+
+.workspace:not(.hide-inline-title) .lp-editor {
+    padding-top: 10px;
 }
 
 .lp-editor.is-empty::before {
@@ -998,6 +1050,10 @@ code {
     color: var(--muted);
     pointer-events: none;
     opacity: 0.72;
+}
+
+.workspace:not(.hide-inline-title) .lp-editor.is-empty::before {
+    top: 10px;
 }
 
 .lp-line {
@@ -1363,6 +1419,14 @@ code {
 .preview-pane {
     overflow-y: auto;
     background: var(--surface);
+}
+
+.preview-pane .markdown-body {
+    flex: 1 0 auto;
+}
+
+.workspace:not(.hide-inline-title) .preview-pane .markdown-body {
+    padding-top: 10px;
 }
 
 .markdown-body {
@@ -3073,8 +3137,22 @@ code {
         display: flex;
     }
 
+    .inline-title-wrap {
+        padding: 18px 16px 0;
+    }
+
+    .inline-title {
+        font-size: calc(var(--content-font-size) * 1.65);
+        padding-bottom: 6px;
+    }
+
     .markdown-body {
         padding: 16px 16px 56px;
+    }
+
+    .workspace:not(.hide-inline-title) .lp-editor,
+    .workspace:not(.hide-inline-title) .preview-pane .markdown-body {
+        padding-top: 8px;
     }
 
     .lp-editor {
@@ -3085,6 +3163,10 @@ code {
         left: 16px;
         top: 16px;
         right: 16px;
+    }
+
+    .workspace:not(.hide-inline-title) .lp-editor.is-empty::before {
+        top: 8px;
     }
 
     .lp-img-edit-btn {

@@ -818,6 +818,7 @@ export function createLiveEditor({
     onCopyCode = () => {},
     onImagePaste = () => {},
     onKeyDown = () => false,
+    onExitTop = () => false,
 }) {
     container.classList.add('lp-editor', 'markdown-body');
     container.setAttribute('contenteditable', 'true');
@@ -1820,12 +1821,18 @@ export function createLiveEditor({
         if (e.key === 'ArrowLeft' && !e.shiftKey && !mod && !e.altKey) {
             preferredCaretX = null;
             const sel = readDomSelection();
-            if (sel && sel.collapsed && sel.startLC.col === 0 && sel.startLC.line > 0) {
-                e.preventDefault();
-                const prevLine = sel.startLC.line - 1;
-                setDomCaret(prevLine, lines[prevLine].length);
-                scrollCaretIntoView();
-                return;
+            if (sel && sel.collapsed && sel.startLC.col === 0) {
+                if (sel.startLC.line > 0) {
+                    e.preventDefault();
+                    const prevLine = sel.startLC.line - 1;
+                    setDomCaret(prevLine, lines[prevLine].length);
+                    scrollCaretIntoView();
+                    return;
+                }
+                if (onExitTop({ trigger: 'ArrowLeft' }) === true) {
+                    e.preventDefault();
+                    return;
+                }
             }
         }
 
@@ -1845,7 +1852,9 @@ export function createLiveEditor({
         if (e.key === 'ArrowUp' && !e.shiftKey && !mod && !e.altKey) {
             if (isCaretOnVisualEdge('top')) {
                 e.preventDefault();
-                moveVertically(-1);
+                if (!moveVertically(-1)) {
+                    onExitTop({ trigger: 'ArrowUp' });
+                }
                 return;
             }
         }
@@ -2174,6 +2183,7 @@ export function createLiveEditor({
     }
 
     function refreshRendered() {
+        if (isComposing) return;
         const wasFocused = document.activeElement === container;
         const prevSel = { ...lastSelection };
         renderAll();
@@ -2224,11 +2234,15 @@ export function createLiveEditor({
         onChange(updated);
     }
 
-    function focus(atEnd = false) {
+    function focus(position = false) {
         container.focus();
-        if (atEnd) {
+        if (position === 'start') {
+            setDomCaret(0, 0);
+            scrollCaretIntoView();
+        } else if (position === true || position === 'end') {
             const last = lines.length - 1;
             setDomCaret(last, lines[last].length);
+            scrollCaretIntoView();
         } else if (!activeRange) {
             const lc = offsetToLineCol(lines, lastSelection.end);
             setDomCaret(lc.line, lc.col);

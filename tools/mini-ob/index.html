@@ -25,8 +25,8 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=1.5.0">
-    <script type="module" src="./app.js?v=1.5.0"></script>
+    <link rel="stylesheet" href="./style.css?v=1.6.0">
+    <script type="module" src="./app.js?v=1.6.0"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
@@ -288,6 +288,9 @@
                             <button type="button" id="btn-bar-image">图片</button>
                         </div>
                         <div class="editor-wrap" id="editor-wrap">
+                            <div class="inline-title-wrap">
+                                <textarea class="inline-title" id="inline-title" rows="1" aria-label="笔记标题（即文件名）" placeholder="无标题" spellcheck="false"></textarea>
+                            </div>
                             <div id="live-editor" class="live-editor"></div>
                             <div class="drop-overlay" id="drop-overlay" hidden>松开以插入图片</div>
                             <div class="wikilink-menu" id="wikilink-menu" role="listbox" hidden></div>
@@ -295,6 +298,9 @@
                     </section>
 
                     <section class="pane preview-pane" id="preview-pane">
+                        <div class="inline-title-wrap">
+                            <h1 class="inline-title inline-title-readonly" id="preview-inline-title"></h1>
+                        </div>
                         <article class="markdown-body" id="preview-body"></article>
                     </section>
                 </div>
@@ -390,6 +396,16 @@
                             <option value="md">标准 (15px)</option>
                             <option value="lg">舒适 (17px)</option>
                         </select>
+                    </div>
+                    <div class="setting-row">
+                        <div>
+                            <div class="setting-label">显示行内标题</div>
+                            <div class="setting-sub">类似 Obsidian 在正文顶部直接显示并编辑文件名，新建笔记不再自动插入重复 H1</div>
+                        </div>
+                        <label class="switch">
+                            <input type="checkbox" id="set-inline-title">
+                            <span class="switch-track"></span>
+                        </label>
                     </div>
                     <div class="setting-row">
                         <div>

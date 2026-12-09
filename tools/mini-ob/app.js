@@ -51,6 +51,7 @@ import {
 } from './history.js';
 
 const RELEASES = [
+    { version: '1.6.0', note: '采用 Obsidian 风格统一行内标题：文件名即唯一标题源，正文顶部直接显示并实时编辑行内标题（与顶栏面包屑实时同步、支持 Enter/方向键与正文无缝穿梭）；新建笔记默认空白不再插入重复 H1，且默认聚焦选中标题以便直接命名；设置中支持开关行内标题' },
     { version: '1.5.0', note: '支持设置新建笔记默认目录（类似 Obsidian：Vault 根目录 / 当前文件所在目录 / 指定目录，且支持目录右键一键设为默认目录）；修复 macOS 下 ⌥N 死键导致无法新建笔记的问题，并新增 ⌥⌘N / Ctrl+Alt+N 快捷新建' },
     { version: '1.4.1', note: '删除笔记或文件夹时，确认框改为就近弹出在右键菜单或操作按钮附近，减少鼠标移动距离' },
     { version: '1.4.0', note: '新增笔记历史版本与最近删除（回收站）功能：自动记录编辑快照、大幅删减/删除/同步覆写前自动备份，支持逐行对比当前版本、预览、一键恢复或另存副本，并支持 Cloudflare 云端历史版本存档' },
@@ -67,9 +68,7 @@ const RELEASES = [
 ];
 const APP_VERSION = RELEASES[0].version;
 
-const WELCOME_CONTENT = `# 欢迎使用 mini-ob
-
-这是一个极简的离线优先 Markdown 笔记工具（PWA）。
+const WELCOME_CONTENT = `这是一个极简的离线优先 Markdown 笔记工具（PWA）。
 
 ## 快捷操作
 - 按 \`⌘K\` 或 \`⌘O\`（Windows 为 \`Ctrl+K / O\`）快速打开或创建笔记，支持 \`文件夹/笔记名\`
@@ -105,6 +104,8 @@ let toastTimer = null;
 let filterQuery = '';
 let pendingImportFolder = '';
 let pendingConflictMap = new Map(); // originalNoteId -> { conflictNoteId, conflictPath }
+let titleDraftDirty = false;
+let pendingTitleRenamePromise = null;
 
 // Quick switcher state
 let switcherItems = [];
@@ -151,6 +152,8 @@ const els = {
     btnDismissConflict: $('btn-dismiss-conflict'),
     emptyState: $('empty-state'),
     workspace: $('workspace'),
+    inlineTitle: $('inline-title'),
+    previewInlineTitle: $('preview-inline-title'),
     liveEditorEl: $('live-editor'),
     editorWrap: $('editor-wrap'),
     dropOverlay: $('drop-overlay'),
@@ -175,6 +178,7 @@ const els = {
     appVersion: $('app-version'),
     setTheme: $('set-theme'),
     setFontSize: $('set-fontsize'),
+    setInlineTitle: $('set-inline-title'),
     setCompress: $('set-compress'),
     setBacklinks: $('set-backlinks'),
     setNewNoteLocation: $('set-new-note-location'),
@@ -441,6 +445,11 @@ function applyGlobalSettingsToDom() {
     const effectiveMode = settings.viewMode === 'preview' ? 'preview' : 'live';
     const isReading = effectiveMode === 'preview';
     els.workspace.setAttribute('data-mode', effectiveMode);
+    const showInlineTitle = settings.showInlineTitle !== false;
+    els.workspace.classList.toggle('hide-inline-title', !showInlineTitle);
+    if (showInlineTitle && !isReading) {
+        requestAnimationFrame(() => autoSizeInlineTitle());
+    }
 
     if (els.btnToggleRead) {
         els.btnToggleRead.classList.toggle('is-active', isReading);
@@ -514,11 +523,15 @@ function toggleLinksPanel(force) {
 
 function setViewMode(mode) {
     const clean = mode === 'preview' ? 'preview' : 'live';
+    if (titleDraftDirty) {
+        commitPendingTitleRename();
+    }
     saveSettingsPatch({ viewMode: clean });
     hideWikilinkMenu();
     if (clean === 'preview') {
         renderPreview();
     } else if (editor) {
+        autoSizeInlineTitle();
         editor.refreshRendered();
         editor.focus();
     }
@@ -927,7 +940,8 @@ async function disambiguateExistingOwnerInVault(existingOwnerPath, excludeNoteId
 
 async function createNote(rawName = '', initialContent = null, { announceCreate = false, folder = null } = {}) {
     await flushPendingSave();
-    const rawTrimmed = rawName.trim() || `未命名笔记`;
+    const isUntitled = !String(rawName || '').trim();
+    const rawTrimmed = String(rawName || '').trim() || `未命名笔记`;
     let baseName = rawTrimmed;
     if (rawTrimmed.includes('/')) {
         const normalized = normalizeNotePath(rawTrimmed);
@@ -947,7 +961,7 @@ async function createNote(rawName = '', initialContent = null, { announceCreate 
     const titleLower = title.toLowerCase();
     const priorSameBase = vaultNotes.filter(n => noteDisplayName(n.path).toLowerCase() === titleLower);
 
-    const content = initialContent !== null ? initialContent : `# ${title}\n\n`;
+    const content = initialContent !== null ? initialContent : '';
     const now = Date.now();
     const note = {
         id: uid(),
@@ -977,12 +991,23 @@ async function createNote(rawName = '', initialContent = null, { announceCreate 
     expandFoldersForPath(path);
     sync?.markDirty();
 
-    await selectNote(note.id, { recordHistory: true, focusEditor: true });
+    await selectNote(note.id, { recordHistory: true, focusEditor: !isUntitled });
     if (els.workspace.getAttribute('data-mode') === 'preview') {
         setViewMode('live');
     }
-    // Place cursor at end
-    editor?.focus(true);
+    if (isUntitled) {
+        if (settings.showInlineTitle !== false && els.inlineTitle) {
+            els.editorWrap.scrollTop = 0;
+            autoSizeInlineTitle();
+            els.inlineTitle.focus();
+            els.inlineTitle.select();
+        } else if (els.noteTitleInput) {
+            els.noteTitleInput.focus();
+            els.noteTitleInput.select();
+        }
+    } else {
+        editor?.focus(true);
+    }
 
     if (disambig && disambig.updatedCount > 0) {
         showToast(
@@ -1046,7 +1071,7 @@ async function renameNoteById(noteId, rawInput, { isFullPath = false, isMove = f
         return false;
     }
 
-    await flushPendingSave();
+    await flushPendingSave({ includeTitle: false });
     const note = vaultNotes.find(n => n.id === noteId);
     if (!note) return false;
 
@@ -1827,12 +1852,44 @@ async function persistEditorContentNow() {
     sync?.markDirty();
 }
 
-async function flushPendingSave() {
+async function flushPendingSave({ includeTitle = true } = {}) {
+    if (includeTitle) {
+        if (titleDraftDirty) {
+            await commitPendingTitleRename();
+        }
+        if (pendingTitleRenamePromise) {
+            await pendingTitleRenamePromise;
+        }
+    }
     if (saveTimer) {
         clearTimeout(saveTimer);
         saveTimer = null;
         await persistEditorContentNow();
     }
+}
+
+function autoSizeInlineTitle() {
+    const el = els.inlineTitle;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (el.scrollHeight > 0) {
+        el.style.height = `${el.scrollHeight}px`;
+    }
+}
+
+function commitPendingTitleRename(rawOverride) {
+    if (!titleDraftDirty) return pendingTitleRenamePromise || Promise.resolve();
+    const raw = rawOverride !== undefined
+        ? rawOverride
+        : (document.activeElement === els.noteTitleInput
+            ? els.noteTitleInput.value
+            : (els.inlineTitle ? els.inlineTitle.value : els.noteTitleInput.value));
+    titleDraftDirty = false;
+    const p = renameActiveNote(raw).finally(() => {
+        if (pendingTitleRenamePromise === p) pendingTitleRenamePromise = null;
+    });
+    pendingTitleRenamePromise = p;
+    return p;
 }
 
 function scheduleEditorSave() {
@@ -1853,8 +1910,12 @@ function scheduleEditorSave() {
 }
 
 function renderTitleBar(note) {
+    titleDraftDirty = false;
     if (!note) {
         els.notePathBar.hidden = true;
+        if (els.inlineTitle) els.inlineTitle.value = '';
+        if (els.previewInlineTitle) els.previewInlineTitle.textContent = '';
+        document.title = 'mini-ob';
         return;
     }
     els.notePathBar.hidden = false;
@@ -1871,8 +1932,17 @@ function renderTitleBar(note) {
         els.noteFolderCrumb.innerHTML = '';
         els.noteFolderCrumb.hidden = true;
     }
-    els.noteTitleInput.value = noteDisplayName(note.path);
+    const displayName = noteDisplayName(note.path);
+    els.noteTitleInput.value = displayName;
     els.noteTitleInput.title = `${note.path}（点击修改文件名，不支持 ${INVALID_FILENAME_HINT}）`;
+    if (els.inlineTitle) {
+        els.inlineTitle.value = displayName;
+        autoSizeInlineTitle();
+    }
+    if (els.previewInlineTitle) {
+        els.previewInlineTitle.textContent = displayName;
+    }
+    document.title = `${displayName} — mini-ob`;
 }
 
 function updateNoteMetaStat(text) {
@@ -1913,7 +1983,12 @@ function renderActiveNote({ preserveEditorIfUnchanged = false, prevActiveContent
         return;
     }
 
-    renderTitleBar(note);
+    const isEditingTitle = preserveEditorIfUnchanged
+        && titleDraftDirty
+        && (document.activeElement === els.inlineTitle || document.activeElement === els.noteTitleInput);
+    if (!isEditingTitle) {
+        renderTitleBar(note);
+    }
     renderConflictBanner();
 
     const persistedUnchanged = preserveEditorIfUnchanged
@@ -2478,6 +2553,7 @@ async function refreshSettingsModal() {
         btn.setAttribute('aria-pressed', String(btn.dataset.themeVal === theme));
     });
     els.setFontSize.value = settings.fontSize || 'md';
+    if (els.setInlineTitle) els.setInlineTitle.checked = settings.showInlineTitle !== false;
     els.setCompress.checked = Boolean(settings.compressImages);
     els.setBacklinks.checked = Boolean(settings.showBacklinks);
     syncNewNoteFolderControls();
@@ -3388,7 +3464,7 @@ function bindEvents() {
         const isCurrentDefault = curNewNoteCfg.mode === 'folder'
             && curNewNoteCfg.folder.toLowerCase() === folderPath.toLowerCase();
         const items = [
-            { label: '在此新建笔记', icon: '#i-plus', run: () => createNote(`${folderPath}/未命名笔记`) },
+            { label: '在此新建笔记', icon: '#i-plus', run: () => createNote('', null, { folder: folderPath }) },
             { label: '新建子文件夹', icon: '#i-folder-plus', run: () => promptCreateFolder(folderPath) },
             {
                 label: '导入 .md 文件到此',
@@ -3759,21 +3835,102 @@ function bindEvents() {
         }
     });
 
-    // Note title rename
-    els.noteTitleInput.addEventListener('keydown', (e) => {
+    // Note title rename (Obsidian-style Inline Title + synced Topbar Title)
+    if (els.inlineTitle) {
+        els.inlineTitle.addEventListener('input', () => {
+            const el = els.inlineTitle;
+            if (/[\r\n]/.test(el.value)) {
+                const start = el.selectionStart;
+                const cleaned = el.value.replace(/[\r\n]+/g, ' ');
+                const delta = el.value.length - cleaned.length;
+                el.value = cleaned;
+                const nextPos = Math.max(0, start - delta);
+                el.setSelectionRange(nextPos, nextPos);
+            }
+            titleDraftDirty = true;
+            els.noteTitleInput.value = el.value;
+            if (els.previewInlineTitle) els.previewInlineTitle.textContent = el.value;
+            autoSizeInlineTitle();
+        });
+        els.inlineTitle.addEventListener('keydown', async (e) => {
+            if (e.isComposing || e.keyCode === 229) return;
+            const el = els.inlineTitle;
+            const noMod = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
+            if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                e.preventDefault();
+                await commitPendingTitleRename(el.value);
+                if (els.workspace.getAttribute('data-mode') !== 'preview') {
+                    editor?.focus('start');
+                }
+                return;
+            }
+            if (e.key === 'ArrowDown' && noMod) {
+                const collapsedAtEnd = el.selectionStart === el.selectionEnd && el.selectionEnd === el.value.length;
+                const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 36;
+                const isSingleLine = el.offsetHeight < lineHeight * 1.65;
+                if (collapsedAtEnd || isSingleLine) {
+                    e.preventDefault();
+                    await commitPendingTitleRename(el.value);
+                    if (els.workspace.getAttribute('data-mode') !== 'preview') {
+                        editor?.focus('start');
+                    }
+                }
+                return;
+            }
+            if (e.key === 'ArrowRight' && noMod) {
+                if (el.selectionStart === el.selectionEnd && el.selectionEnd === el.value.length) {
+                    e.preventDefault();
+                    await commitPendingTitleRename(el.value);
+                    if (els.workspace.getAttribute('data-mode') !== 'preview') {
+                        editor?.focus('start');
+                    }
+                }
+                return;
+            }
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                titleDraftDirty = false;
+                renderTitleBar(getActiveNote());
+                el.blur();
+            }
+        });
+        els.inlineTitle.addEventListener('blur', () => {
+            commitPendingTitleRename(els.inlineTitle.value);
+        });
+        if (typeof ResizeObserver !== 'undefined') {
+            const titleRo = new ResizeObserver(() => autoSizeInlineTitle());
+            titleRo.observe(els.inlineTitle);
+        }
+    }
+
+    els.noteTitleInput.addEventListener('input', () => {
+        titleDraftDirty = true;
+        if (els.inlineTitle) {
+            els.inlineTitle.value = els.noteTitleInput.value;
+            autoSizeInlineTitle();
+        }
+        if (els.previewInlineTitle) {
+            els.previewInlineTitle.textContent = els.noteTitleInput.value;
+        }
+    });
+    els.noteTitleInput.addEventListener('keydown', async (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter') {
             e.preventDefault();
+            await commitPendingTitleRename(els.noteTitleInput.value);
             els.noteTitleInput.blur();
             if (els.workspace.getAttribute('data-mode') !== 'preview') {
                 editor?.focus();
             }
         } else if (e.key === 'Escape') {
+            e.preventDefault();
+            titleDraftDirty = false;
             renderTitleBar(getActiveNote());
             els.noteTitleInput.blur();
         }
     });
     els.noteTitleInput.addEventListener('blur', () => {
-        renameActiveNote(els.noteTitleInput.value);
+        commitPendingTitleRename(els.noteTitleInput.value);
     });
 
     // Reading mode toggle
@@ -3924,6 +4081,14 @@ function bindEvents() {
             navigator.clipboard?.writeText(code).then(() => showToast('已复制代码')).catch(() => {});
         },
         onImagePaste: (files) => handleImageFiles(files),
+        onExitTop: () => {
+            if (settings.showInlineTitle === false || !els.inlineTitle) return false;
+            els.inlineTitle.focus();
+            const len = els.inlineTitle.value.length;
+            els.inlineTitle.setSelectionRange(len, len);
+            els.editorWrap.scrollTop = 0;
+            return true;
+        },
         onKeyDown: (e) => {
             // Wikilink popup navigation
             if (wlState && !els.wikilinkMenu.hidden) {
@@ -3966,6 +4131,13 @@ function bindEvents() {
         if (opt) {
             e.preventDefault();
             applyWikilinkSelection(Number(opt.dataset.wlIdx));
+        }
+    });
+
+    // Clicking empty margin/bottom space inside editorWrap focuses the editor
+    els.editorWrap.addEventListener('click', (e) => {
+        if (e.target === els.editorWrap && els.workspace.getAttribute('data-mode') !== 'preview') {
+            editor?.focus(true);
         }
     });
 
@@ -4144,6 +4316,7 @@ function bindEvents() {
         }
     });
     els.setFontSize.addEventListener('change', () => saveSettingsPatch({ fontSize: els.setFontSize.value }));
+    els.setInlineTitle?.addEventListener('change', () => saveSettingsPatch({ showInlineTitle: els.setInlineTitle.checked }));
     els.setCompress.addEventListener('change', () => saveSettingsPatch({ compressImages: els.setCompress.checked }));
     els.setBacklinks.addEventListener('change', () => saveSettingsPatch({ showBacklinks: els.setBacklinks.checked }));
 
@@ -4451,6 +4624,7 @@ function bindEvents() {
         }
     });
     window.addEventListener('beforeunload', () => {
+        if (titleDraftDirty) commitPendingTitleRename();
         if (saveTimer) persistEditorContentNow();
     });
 }
