@@ -34,6 +34,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js?v=4';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.3.0', note: '新增外观主题设置（跟随系统 / 浅色 / 深色）' },
     { version: '1.2.3', note: '句子翻译也附带简短英文日常对话' },
     { version: '1.2.2', note: '造句例句改为简短英文日常对话' },
     { version: '1.2.1', note: '单词和短语默认翻译附带例句' },
@@ -48,6 +49,44 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 const store = new AiwenjiStore();
 let askDraft = loadAskDraft();
+
+const THEME_KEY = 'aiwenji:v1:theme';
+let themeMode = (() => {
+    try {
+        const v = localStorage.getItem(THEME_KEY);
+        return v === 'light' || v === 'dark' ? v : 'auto';
+    } catch { return 'auto'; }
+})();
+
+function applyTheme() {
+    const root = document.documentElement;
+    const metas = document.querySelectorAll('meta[name="theme-color"]');
+    if (themeMode === 'light' || themeMode === 'dark') {
+        root.setAttribute('data-theme', themeMode);
+        const color = themeMode === 'dark' ? '#171717' : '#f6f3ee';
+        metas.forEach(m => { m.content = color; });
+    } else {
+        root.removeAttribute('data-theme');
+        metas.forEach(m => {
+            m.content = m.media.includes('dark') ? '#171717' : '#f6f3ee';
+        });
+    }
+    const seg = $('#settings-theme-seg');
+    if (seg) {
+        seg.querySelectorAll('[data-theme-val]').forEach(btn => {
+            btn.setAttribute('aria-pressed', String(btn.dataset.themeVal === themeMode));
+        });
+    }
+}
+
+function setTheme(next) {
+    themeMode = next === 'light' || next === 'dark' ? next : 'auto';
+    try {
+        if (themeMode === 'auto') localStorage.removeItem(THEME_KEY);
+        else localStorage.setItem(THEME_KEY, themeMode);
+    } catch { /* not critical */ }
+    applyTheme();
+}
 
 // Navigation state
 // tab: 'ask' | 'review' | 'settings'
@@ -1676,6 +1715,18 @@ function renderSettingsView() {
 
     mainViewEl.innerHTML = `
         <div class="main-inner">
+            <h2 class="section-heading">外观</h2>
+            <div class="settings-card">
+                <div class="theme-setting-row">
+                    <span>外观主题</span>
+                    <div class="theme-seg" id="settings-theme-seg" role="group" aria-label="外观主题">
+                        <button type="button" class="theme-seg-btn" data-theme-val="auto" aria-pressed="${themeMode === 'auto'}">跟随系统</button>
+                        <button type="button" class="theme-seg-btn" data-theme-val="light" aria-pressed="${themeMode === 'light'}">浅色</button>
+                        <button type="button" class="theme-seg-btn" data-theme-val="dark" aria-pressed="${themeMode === 'dark'}">深色</button>
+                    </div>
+                </div>
+            </div>
+
             <h2 class="section-heading">快捷操作</h2>
             <div class="settings-card">
                 ${actions.map((action, idx) => `
@@ -1830,6 +1881,12 @@ function renderSettingsView() {
             </div>
         </div>
     `;
+
+    // Theme events
+    $('#settings-theme-seg')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-theme-val]');
+        if (btn) setTheme(btn.dataset.themeVal);
+    });
 
     // Quick Action events
     mainViewEl.querySelectorAll('[data-move-up]').forEach(btn => {
@@ -2246,6 +2303,9 @@ window.addEventListener('storage', (e) => {
         render();
     } else if (e.key === 'aiwenji:v1:secrets') {
         render();
+    } else if (e.key === THEME_KEY) {
+        themeMode = e.newValue === 'light' || e.newValue === 'dark' ? e.newValue : 'auto';
+        applyTheme();
     }
 });
 
@@ -2348,6 +2408,7 @@ function checkVersionUpdate(hadExistingData) {
 
 let hadExistingData = false;
 try { hadExistingData = localStorage.getItem(STORAGE_KEY) !== null; } catch { /* storage unavailable */ }
+applyTheme();
 render();
 handleQueryEntry();
 sync.start();

@@ -5,6 +5,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="theme-color" content="#f6f3ee" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#171717" media="(prefers-color-scheme: dark)">
+    <script>
+        (function () {
+            try {
+                var t = localStorage.getItem('aiwenji:v1:theme');
+                if (t === 'light' || t === 'dark') {
+                    document.documentElement.setAttribute('data-theme', t);
+                    var c = t === 'dark' ? '#171717' : '#f6f3ee';
+                    document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) { m.content = c; });
+                }
+            } catch (e) {}
+        })();
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="ai问记">
@@ -12,9 +24,9 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=3">
-    <link rel="stylesheet" href="../shared/cloud-sync.css">
-    <script type="module" src="./app.js?v=8"></script>
+    <link rel="stylesheet" href="./style.css?v=4">
+    <link rel="stylesheet" href="../shared/cloud-sync.css?v=2">
+    <script type="module" src="./app.js?v=9"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">

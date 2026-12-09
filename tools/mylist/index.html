@@ -5,6 +5,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="theme-color" content="#f5f5f2" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#16171a" media="(prefers-color-scheme: dark)">
+    <script>
+        (function () {
+            try {
+                var t = localStorage.getItem('mylist:v1:theme');
+                if (t === 'light' || t === 'dark') {
+                    document.documentElement.setAttribute('data-theme', t);
+                    var c = t === 'dark' ? '#16171a' : '#f5f5f2';
+                    document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) { m.content = c; });
+                }
+            } catch (e) {}
+        })();
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="MyList">
@@ -12,9 +24,9 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=4">
-    <link rel="stylesheet" href="../shared/cloud-sync.css">
-    <script type="module" src="./app.js?v=12"></script>
+    <link rel="stylesheet" href="./style.css?v=5">
+    <link rel="stylesheet" href="../shared/cloud-sync.css?v=2">
+    <script type="module" src="./app.js?v=13"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
@@ -244,6 +256,15 @@
 
     <!-- More Menu Popover -->
     <div class="menu-popover" id="more-menu" role="menu" hidden>
+        <div class="menu-theme" role="group" aria-label="外观主题">
+            <span class="menu-theme-label">外观主题</span>
+            <div class="theme-seg" id="theme-seg">
+                <button type="button" class="theme-seg-btn" data-theme-val="auto" aria-pressed="true">跟随系统</button>
+                <button type="button" class="theme-seg-btn" data-theme-val="light" aria-pressed="false">浅色</button>
+                <button type="button" class="theme-seg-btn" data-theme-val="dark" aria-pressed="false">深色</button>
+            </div>
+        </div>
+        <div class="menu-sep"></div>
         <button class="menu-item" role="menuitem" data-cmd="sync-settings">
             <svg><use href="#i-cloud"/></svg><span>云同步设置</span>
         </button>

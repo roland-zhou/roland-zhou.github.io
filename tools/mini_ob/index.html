@@ -5,6 +5,19 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="theme-color" content="#f8f6f2" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#161618" media="(prefers-color-scheme: dark)">
+    <script>
+        (function () {
+            try {
+                var raw = localStorage.getItem('mini_ob.settings.v1');
+                var t = raw ? JSON.parse(raw).theme : null;
+                if (t === 'light' || t === 'dark') {
+                    document.documentElement.setAttribute('data-theme', t);
+                    var c = t === 'dark' ? '#161618' : '#f8f6f2';
+                    document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) { m.content = c; });
+                }
+            } catch (e) {}
+        })();
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="mini_ob">
@@ -12,8 +25,8 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=1.0.0">
-    <script type="module" src="./app.js?v=1.0.0"></script>
+    <link rel="stylesheet" href="./style.css?v=1.0.1">
+    <script type="module" src="./app.js?v=1.0.1"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
@@ -322,11 +335,11 @@
                             <div class="setting-label">外观主题</div>
                             <div class="setting-sub">所有 Vault 共用一份全局偏好</div>
                         </div>
-                        <select id="set-theme" class="select-input">
-                            <option value="auto">跟随系统</option>
-                            <option value="light">浅色纸感</option>
-                            <option value="dark">深色暗调</option>
-                        </select>
+                        <div id="set-theme" class="theme-seg" role="group" aria-label="外观主题">
+                            <button type="button" class="theme-seg-btn" data-theme-val="auto" aria-pressed="true">跟随系统</button>
+                            <button type="button" class="theme-seg-btn" data-theme-val="light" aria-pressed="false">浅色</button>
+                            <button type="button" class="theme-seg-btn" data-theme-val="dark" aria-pressed="false">深色</button>
+                        </div>
                     </div>
                     <div class="setting-row">
                         <div>

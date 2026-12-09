@@ -11,6 +11,7 @@ import {
     notePathWithoutExt,
     noteFolder,
     buildFolderTree,
+    SETTINGS_KEY,
     VERSION_KEY,
 } from './db.js';
 import { sha256Hex, uid } from './merge.js';
@@ -32,6 +33,7 @@ import {
 } from './sync.js';
 
 const RELEASES = [
+    { version: '1.0.1', note: '优化外观主题设置（跟随系统 / 浅色 / 深色）与状态栏配色同步' },
     { version: '1.0.0', note: '初始发布：支持 Markdown 笔记、快捷键打开/创建、双链、图片上传、多 Vault 隔离与 Cloudflare 离线增量同步' },
 ];
 const APP_VERSION = RELEASES[0].version;
@@ -207,10 +209,22 @@ function getActiveNote() {
 
 function applyGlobalSettingsToDom() {
     const root = document.documentElement;
-    if (settings.theme === 'light' || settings.theme === 'dark') {
-        root.setAttribute('data-theme', settings.theme);
+    const theme = settings.theme === 'light' || settings.theme === 'dark' ? settings.theme : 'auto';
+    const metas = document.querySelectorAll('meta[name="theme-color"]');
+    if (theme === 'light' || theme === 'dark') {
+        root.setAttribute('data-theme', theme);
+        const color = theme === 'dark' ? '#161618' : '#f8f6f2';
+        metas.forEach(m => { m.content = color; });
     } else {
         root.removeAttribute('data-theme');
+        metas.forEach(m => {
+            m.content = m.media.includes('dark') ? '#161618' : '#f8f6f2';
+        });
+    }
+    if (els.setTheme) {
+        els.setTheme.querySelectorAll('[data-theme-val]').forEach(btn => {
+            btn.setAttribute('aria-pressed', String(btn.dataset.themeVal === theme));
+        });
     }
     root.setAttribute('data-font-size', settings.fontSize || 'md');
 
@@ -1146,7 +1160,10 @@ function switchSettingsTab(tabName) {
 
 async function refreshSettingsModal() {
     els.appVersion.textContent = `v${APP_VERSION}`;
-    els.setTheme.value = settings.theme || 'auto';
+    const theme = settings.theme === 'light' || settings.theme === 'dark' ? settings.theme : 'auto';
+    els.setTheme.querySelectorAll('[data-theme-val]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.themeVal === theme));
+    });
     els.setFontSize.value = settings.fontSize || 'md';
     els.setCompress.checked = Boolean(settings.compressImages);
     els.setBacklinks.checked = Boolean(settings.showBacklinks);
@@ -1828,7 +1845,18 @@ function bindEvents() {
         });
     });
 
-    els.setTheme.addEventListener('change', () => saveSettingsPatch({ theme: els.setTheme.value }));
+    els.setTheme.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-theme-val]');
+        if (!btn) return;
+        const val = btn.dataset.themeVal;
+        saveSettingsPatch({ theme: val === 'light' || val === 'dark' ? val : 'auto' });
+    });
+    window.addEventListener('storage', (e) => {
+        if (e.key === SETTINGS_KEY) {
+            settings = readSettings();
+            applyGlobalSettingsToDom();
+        }
+    });
     els.setFontSize.addEventListener('change', () => saveSettingsPatch({ fontSize: els.setFontSize.value }));
     els.setCompress.addEventListener('change', () => saveSettingsPatch({ compressImages: els.setCompress.checked }));
     els.setBacklinks.addEventListener('change', () => saveSettingsPatch({ showBacklinks: els.setBacklinks.checked }));

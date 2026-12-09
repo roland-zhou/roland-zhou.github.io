@@ -8,6 +8,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.6.0', note: '新增外观主题设置（跟随系统 / 浅色 / 深色）' },
     { version: '1.5.3', note: '快捷日期新增 1tue / 2tue / 3mon 等跨周星期简写' },
     { version: '1.5.2', note: '快捷时间新增 +20min / +1h 等相对时间简写' },
     { version: '1.5.1', note: '快捷日期新增 t（今天）与 t+n（n 天后）简写' },
@@ -31,6 +32,7 @@ const SUPER_FOCUS_STORE = 'mymind.superFocus';
 const DUE_HIGHLIGHT_STORE = 'mymind.dueHighlight';
 const CLIPBOARD_STORE = 'mymind.clipboard';
 const VERSION_STORE = 'mymind.version';
+const THEME_STORE = 'mymind.theme';
 
 // One-time migration from the old MyMindC keys so existing maps survive the rename.
 try {
@@ -89,6 +91,12 @@ let noteFor = null;
 let superFocusMode = localStorage.getItem(SUPER_FOCUS_STORE) === '1';
 let focusMode = !superFocusMode && localStorage.getItem(FOCUS_STORE) === '1';
 let dueHighlight = localStorage.getItem(DUE_HIGHLIGHT_STORE) === '1';
+let themeMode = (() => {
+    try {
+        const v = localStorage.getItem(THEME_STORE);
+        return v === 'light' || v === 'dark' ? v : 'auto';
+    } catch { return 'auto'; }
+})();
 
 const activeMap = () => state.maps.find(m => m.id === state.activeId);
 const nodeEl = id => nodesEl.querySelector(`.node[data-id="${CSS.escape(id)}"]`);
@@ -145,6 +153,11 @@ function saveNow() {
 
 window.addEventListener('pagehide', () => { if (saveTimer) saveNow(); });
 window.addEventListener('storage', event => {
+    if (event.key === THEME_STORE) {
+        themeMode = event.newValue === 'light' || event.newValue === 'dark' ? event.newValue : 'auto';
+        applyTheme();
+        return;
+    }
     if (event.key === CLIPBOARD_STORE) {
         try {
             const data = JSON.parse(event.newValue || 'null');
@@ -627,6 +640,36 @@ function toggleDueHighlight() {
 function syncDueHighlight() {
     canvas.classList.toggle('due-highlight', dueHighlight);
     document.querySelector('[data-cmd="due-highlight"]').setAttribute('aria-pressed', String(dueHighlight));
+}
+
+function applyTheme() {
+    const root = document.documentElement;
+    const metas = document.querySelectorAll('meta[name="theme-color"]');
+    if (themeMode === 'light' || themeMode === 'dark') {
+        root.setAttribute('data-theme', themeMode);
+        const color = themeMode === 'dark' ? '#1b1c1f' : '#f6f6f4';
+        metas.forEach(m => { m.content = color; });
+    } else {
+        root.removeAttribute('data-theme');
+        metas.forEach(m => {
+            m.content = m.media.includes('dark') ? '#1b1c1f' : '#f6f6f4';
+        });
+    }
+    const seg = $('theme-seg');
+    if (seg) {
+        seg.querySelectorAll('[data-theme-val]').forEach(btn => {
+            btn.setAttribute('aria-pressed', String(btn.dataset.themeVal === themeMode));
+        });
+    }
+}
+
+function setTheme(next) {
+    themeMode = next === 'light' || next === 'dark' ? next : 'auto';
+    try {
+        if (themeMode === 'auto') localStorage.removeItem(THEME_STORE);
+        else localStorage.setItem(THEME_STORE, themeMode);
+    } catch { /* not critical */ }
+    applyTheme();
 }
 
 function drawLinks() {
@@ -2374,11 +2417,17 @@ function checkVersionUpdate(hadExistingData) {
     }
 }
 
+$('theme-seg')?.addEventListener('click', event => {
+    const btn = event.target.closest('[data-theme-val]');
+    if (btn) setTheme(btn.dataset.themeVal);
+});
+
 let hadExistingData = false;
 try { hadExistingData = localStorage.getItem(STORE) !== null; } catch { /* storage unavailable */ }
 load();
 $('app-version').textContent = `v${APP_VERSION}`;
 renderHelp();
+applyTheme();
 syncFocusButton();
 syncSuperFocusButton();
 syncDueHighlight();

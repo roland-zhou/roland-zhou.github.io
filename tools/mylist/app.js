@@ -53,6 +53,7 @@ const btnUndo = $('#btn-undo');
 const btnDone = $('#btn-done');
 const btnMore = $('#btn-more');
 const moreMenu = $('#more-menu');
+const themeSeg = $('#theme-seg');
 
 const composerForm = $('#composer-form');
 const btnComposerAI = $('#btn-composer-ai');
@@ -1343,6 +1344,10 @@ composerForm.addEventListener('drop', (e) => {
 
 window.addEventListener('storage', (e) => {
     if (e.key === AI_SETTINGS_KEY) syncAIButtonUI();
+    if (e.key === THEME_KEY) {
+        themeMode = e.newValue === 'light' || e.newValue === 'dark' ? e.newValue : 'auto';
+        applyTheme();
+    }
 });
 
 // =========================================================================
@@ -1567,6 +1572,48 @@ function downloadFile(content, filename, type) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const THEME_KEY = 'mylist:v1:theme';
+let themeMode = (() => {
+    try {
+        const v = localStorage.getItem(THEME_KEY);
+        return v === 'light' || v === 'dark' ? v : 'auto';
+    } catch { return 'auto'; }
+})();
+
+function applyTheme() {
+    const root = document.documentElement;
+    const metas = document.querySelectorAll('meta[name="theme-color"]');
+    if (themeMode === 'light' || themeMode === 'dark') {
+        root.setAttribute('data-theme', themeMode);
+        const color = themeMode === 'dark' ? '#16171a' : '#f5f5f2';
+        metas.forEach(m => { m.content = color; });
+    } else {
+        root.removeAttribute('data-theme');
+        metas.forEach(m => {
+            m.content = m.media.includes('dark') ? '#16171a' : '#f5f5f2';
+        });
+    }
+    if (themeSeg) {
+        themeSeg.querySelectorAll('[data-theme-val]').forEach(btn => {
+            btn.setAttribute('aria-pressed', String(btn.dataset.themeVal === themeMode));
+        });
+    }
+}
+
+function setTheme(next) {
+    themeMode = next === 'light' || next === 'dark' ? next : 'auto';
+    try {
+        if (themeMode === 'auto') localStorage.removeItem(THEME_KEY);
+        else localStorage.setItem(THEME_KEY, themeMode);
+    } catch { /* not critical */ }
+    applyTheme();
+}
+
+themeSeg?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-theme-val]');
+    if (btn) setTheme(btn.dataset.themeVal);
+});
+
 moreMenu.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-cmd]');
     if (!btn) return;
@@ -1782,6 +1829,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // Initial render
+applyTheme();
 syncComposerUI();
 syncAIButtonUI();
 render();

@@ -312,8 +312,10 @@
 .csync-msg.info { color: var(--ink-2, #5d6169); }
 
 @media (prefers-color-scheme: dark) {
-    .csync-msg.ok { color: #5fd18e; }
+    :root:not([data-theme="light"]) .csync-msg.ok { color: #5fd18e; }
 }
+
+:root[data-theme="dark"] .csync-msg.ok { color: #5fd18e; }
 
 .csync-section {
     border-top: 1px solid var(--line, rgba(20, 24, 32, .1));

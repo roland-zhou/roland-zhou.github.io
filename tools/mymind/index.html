@@ -5,6 +5,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
     <meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#1b1c1f" media="(prefers-color-scheme: dark)">
+    <script>
+        (function () {
+            try {
+                var t = localStorage.getItem('mymind.theme');
+                if (t === 'light' || t === 'dark') {
+                    document.documentElement.setAttribute('data-theme', t);
+                    var c = t === 'dark' ? '#1b1c1f' : '#f6f6f4';
+                    document.querySelectorAll('meta[name="theme-color"]').forEach(function (m) { m.content = c; });
+                }
+            } catch (e) {}
+        })();
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="MyMind">
@@ -12,9 +24,9 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=1.5.3">
-    <link rel="stylesheet" href="../shared/cloud-sync.css">
-    <script type="module" src="./app.js?v=1.5.3"></script>
+    <link rel="stylesheet" href="./style.css?v=1.6.0">
+    <link rel="stylesheet" href="../shared/cloud-sync.css?v=2">
+    <script type="module" src="./app.js?v=1.6.0"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
@@ -132,6 +144,14 @@
             <button class="icon-btn" data-cmd="batch-export" title="导出所选" aria-label="导出所选"><svg><use href="#i-export"/></svg></button>
             <button class="icon-btn danger" data-cmd="batch-delete" title="删除所选" aria-label="删除所选"><svg><use href="#i-trash"/></svg></button>
         </footer>
+        <div class="sidebar-theme" role="group" aria-label="外观主题">
+            <span class="sidebar-theme-label">外观主题</span>
+            <div id="theme-seg" class="theme-seg">
+                <button type="button" class="theme-seg-btn" data-theme-val="auto" aria-pressed="true">跟随系统</button>
+                <button type="button" class="theme-seg-btn" data-theme-val="light" aria-pressed="false">浅色</button>
+                <button type="button" class="theme-seg-btn" data-theme-val="dark" aria-pressed="false">深色</button>
+            </div>
+        </div>
     </aside>
 
     <div id="context-menu" class="panel menu" role="menu" tabindex="-1" hidden></div>
