@@ -33,6 +33,7 @@ import {
 } from './sync.js';
 
 const RELEASES = [
+    { version: '1.0.2', note: '将反向链接与出链面板移至右侧边栏，支持顶栏按钮与快捷键 (⇧⌘\\) 展开收起，移动端支持右侧抽屉呼出' },
     { version: '1.0.1', note: '优化外观主题设置（跟随系统 / 浅色 / 深色）与状态栏配色同步' },
     { version: '1.0.0', note: '初始发布：支持 Markdown 笔记、快捷键打开/创建、双链、图片上传、多 Vault 隔离与 Cloudflare 离线增量同步' },
 ];
@@ -108,6 +109,7 @@ const els = {
     modeSwitch: $('mode-switch'),
     btnInsertImage: $('btn-insert-image'),
     btnDeleteNote: $('btn-delete-note'),
+    btnToggleLinks: $('btn-toggle-links'),
     conflictBanner: $('conflict-banner'),
     conflictBannerMsg: $('conflict-banner-msg'),
     btnOpenConflictCopy: $('btn-open-conflict-copy'),
@@ -120,7 +122,7 @@ const els = {
     wikilinkMenu: $('wikilink-menu'),
     previewBody: $('preview-body'),
     linksDock: $('links-dock'),
-    btnToggleLinksDock: $('btn-toggle-links-dock'),
+    btnCloseLinksDock: $('btn-close-links-dock'),
     linksDockTitle: $('links-dock-title'),
     linksDockBody: $('links-dock-body'),
     noteMetaStat: $('note-meta-stat'),
@@ -237,12 +239,18 @@ function applyGlobalSettingsToDom() {
         btn.classList.toggle('is-active', btn.dataset.mode === effectiveMode);
     });
 
-    els.linksDock.hidden = !settings.showBacklinks;
-
     if (!isMobileLayout()) {
         els.app.classList.toggle('sidebar-collapsed', !settings.sidebarOpen);
-        els.app.classList.remove('mobile-sidebar-open');
+        els.app.classList.toggle('links-collapsed', !settings.showBacklinks);
+        els.app.classList.remove('mobile-sidebar-open', 'mobile-links-open');
         els.sidebarScrim.hidden = true;
+        els.btnToggleLinks.classList.toggle('is-active', Boolean(settings.showBacklinks));
+        els.btnToggleLinks.setAttribute('aria-expanded', String(Boolean(settings.showBacklinks)));
+    } else {
+        els.app.classList.remove('links-collapsed');
+        const mobileLinksOpen = els.app.classList.contains('mobile-links-open');
+        els.btnToggleLinks.classList.toggle('is-active', mobileLinksOpen);
+        els.btnToggleLinks.setAttribute('aria-expanded', String(mobileLinksOpen));
     }
 }
 
@@ -252,14 +260,43 @@ function saveSettingsPatch(patch) {
     applyGlobalSettingsToDom();
 }
 
+function closeMobileDrawers() {
+    els.app.classList.remove('mobile-sidebar-open', 'mobile-links-open');
+    els.sidebarScrim.hidden = true;
+    if (isMobileLayout()) {
+        els.btnToggleLinks.classList.remove('is-active');
+        els.btnToggleLinks.setAttribute('aria-expanded', 'false');
+    }
+}
+
 function toggleSidebar(force) {
     if (isMobileLayout()) {
         const next = typeof force === 'boolean' ? force : !els.app.classList.contains('mobile-sidebar-open');
+        if (next) {
+            els.app.classList.remove('mobile-links-open');
+            els.btnToggleLinks.classList.remove('is-active');
+            els.btnToggleLinks.setAttribute('aria-expanded', 'false');
+        }
         els.app.classList.toggle('mobile-sidebar-open', next);
         els.sidebarScrim.hidden = !next;
     } else {
         const next = typeof force === 'boolean' ? force : !settings.sidebarOpen;
         saveSettingsPatch({ sidebarOpen: next });
+    }
+}
+
+function toggleLinksPanel(force) {
+    if (!getActiveNote()) return;
+    if (isMobileLayout()) {
+        const next = typeof force === 'boolean' ? force : !els.app.classList.contains('mobile-links-open');
+        if (next) els.app.classList.remove('mobile-sidebar-open');
+        els.app.classList.toggle('mobile-links-open', next);
+        els.sidebarScrim.hidden = !next;
+        els.btnToggleLinks.classList.toggle('is-active', next);
+        els.btnToggleLinks.setAttribute('aria-expanded', String(next));
+    } else {
+        const next = typeof force === 'boolean' ? force : !settings.showBacklinks;
+        saveSettingsPatch({ showBacklinks: next });
     }
 }
 
@@ -398,6 +435,7 @@ function updateNavButtons() {
 
 async function selectNote(noteId, { recordHistory = true, focusEditor = false } = {}) {
     if (noteId === activeNoteId && getActiveNote()) {
+        if (isMobileLayout()) closeMobileDrawers();
         if (focusEditor) els.editor.focus();
         return;
     }
@@ -412,7 +450,7 @@ async function selectNote(noteId, { recordHistory = true, focusEditor = false } 
     renderSidebarTree();
     renderActiveNote();
     updateNavButtons();
-    if (isMobileLayout()) toggleSidebar(false);
+    if (isMobileLayout()) closeMobileDrawers();
     if (focusEditor && els.workspace.getAttribute('data-mode') !== 'preview') {
         els.editor.focus();
     }
@@ -676,10 +714,13 @@ function renderActiveNote({ preserveEditorIfUnchanged = false } = {}) {
     els.modeSwitch.hidden = !hasNote;
     els.btnInsertImage.hidden = !hasNote;
     els.btnDeleteNote.hidden = !hasNote;
+    els.btnToggleLinks.hidden = !hasNote;
+    els.linksDock.hidden = !hasNote;
 
     if (!note) {
         renderTitleBar(null);
         els.conflictBanner.hidden = true;
+        if (isMobileLayout()) closeMobileDrawers();
         return;
     }
 
@@ -720,14 +761,16 @@ function renderLinksDock() {
     const backlinks = linkIndex.backlinksById.get(note.id) || [];
     const outgoing = linkIndex.outgoingById.get(note.id) || [];
 
-    els.linksDockTitle.textContent = `反向链接 (${backlinks.length}) · 出链 (${outgoing.length})`;
+    els.linksDockTitle.textContent = `链接与反向链接 (${backlinks.length + outgoing.length})`;
 
     const backHtml = backlinks.length
         ? backlinks.map(entry => {
             const snippet = entry.snippets[0]?.text || '';
+            const folder = noteFolder(entry.sourceNote.path);
             return `<button type="button" class="backlink-item" data-jump-note="${escapeHtml(entry.sourceNote.id)}">
                 <div class="backlink-name">${escapeHtml(noteDisplayName(entry.sourceNote.path))}</div>
-                <div class="backlink-snippet">${escapeHtml(snippet)}</div>
+                ${folder ? `<div class="backlink-folder">${escapeHtml(folder)}</div>` : ''}
+                ${snippet ? `<div class="backlink-snippet">${escapeHtml(snippet)}</div>` : ''}
             </button>`;
         }).join('')
         : '<div class="links-empty">暂无其他笔记链接到此页</div>';
@@ -736,19 +779,25 @@ function renderLinksDock() {
         ? `<div class="outlink-chips">${outgoing.map(item => {
             const cls = item.resolvedNote ? 'outlink-chip' : 'outlink-chip is-unresolved';
             const label = item.alias || item.target;
-            return `<button type="button" class="${cls}" data-jump-wikilink="${escapeHtml(item.target)}">[[${escapeHtml(label)}]]</button>`;
+            return `<button type="button" class="${cls}" data-jump-wikilink="${escapeHtml(item.target)}" title="[[${escapeHtml(item.target)}]]"><span>[[${escapeHtml(label)}]]</span></button>`;
         }).join('')}</div>`
         : '<div class="links-empty">当前笔记暂无 [[双链]]</div>';
 
     els.linksDockBody.innerHTML = `
-        <div>
-            <div class="links-group-title">反向链接（引用此笔记）</div>
+        <section class="links-section">
+            <div class="links-group-head">
+                <span class="links-group-title">反向链接<span class="links-group-sub">引用此笔记</span></span>
+                <span class="links-group-count">${backlinks.length}</span>
+            </div>
             ${backHtml}
-        </div>
-        <div>
-            <div class="links-group-title">出链（此笔记引用）</div>
+        </section>
+        <section class="links-section">
+            <div class="links-group-head">
+                <span class="links-group-title">出链<span class="links-group-sub">此笔记引用</span></span>
+                <span class="links-group-count">${outgoing.length}</span>
+            </div>
             ${outHtml}
-        </div>
+        </section>
     `;
 }
 
@@ -1426,7 +1475,7 @@ function registerServiceWorker() {
 function bindEvents() {
     // Sidebar & Vault controls
     $('btn-toggle-sidebar').addEventListener('click', () => toggleSidebar());
-    els.sidebarScrim.addEventListener('click', () => toggleSidebar(false));
+    els.sidebarScrim.addEventListener('click', () => closeMobileDrawers());
     $('btn-vault-menu').addEventListener('click', () => openVaultModal());
     $('btn-new-note').addEventListener('click', () => createNote());
     $('btn-empty-new').addEventListener('click', () => createNote());
@@ -1755,11 +1804,9 @@ function bindEvents() {
         }
     });
 
-    // Backlinks / Outgoing links dock
-    els.btnToggleLinksDock.addEventListener('click', () => {
-        const collapsed = els.linksDock.classList.toggle('is-collapsed');
-        els.btnToggleLinksDock.setAttribute('aria-expanded', String(!collapsed));
-    });
+    // Right sidebar: Backlinks / Outgoing links
+    els.btnToggleLinks.addEventListener('click', () => toggleLinksPanel());
+    els.btnCloseLinksDock.addEventListener('click', () => toggleLinksPanel(false));
     els.linksDockBody.addEventListener('click', (e) => {
         const jumpNote = e.target.closest('[data-jump-note]');
         if (jumpNote) {
@@ -1997,9 +2044,16 @@ function bindEvents() {
         }
 
         // Toggle Sidebar: Cmd/Ctrl + \
-        if (mod && !e.shiftKey && !e.altKey && e.key === '\\') {
+        if (mod && !e.shiftKey && !e.altKey && (e.code === 'Backslash' || e.key === '\\')) {
             e.preventDefault();
             toggleSidebar();
+            return;
+        }
+
+        // Toggle Right Links Panel: Shift + Cmd/Ctrl + \
+        if (mod && e.shiftKey && !e.altKey && (e.code === 'Backslash' || e.key === '|' || e.key === '\\')) {
+            e.preventDefault();
+            toggleLinksPanel();
             return;
         }
 

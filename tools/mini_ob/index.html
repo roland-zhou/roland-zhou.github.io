@@ -25,14 +25,18 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=1.0.1">
-    <script type="module" src="./app.js?v=1.0.1"></script>
+    <link rel="stylesheet" href="./style.css?v=1.0.2">
+    <script type="module" src="./app.js?v=1.0.2"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
         <symbol id="i-sidebar" viewBox="0 0 24 24">
             <rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/>
             <path d="M9.5 4.5v15"/>
+        </symbol>
+        <symbol id="i-sidebar-right" viewBox="0 0 24 24">
+            <rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/>
+            <path d="M14.5 4.5v15"/>
         </symbol>
         <symbol id="i-vault" viewBox="0 0 24 24">
             <path d="M12 3 4.5 7.2v9.6L12 21l7.5-4.2V7.2Z"/>
@@ -209,6 +213,9 @@
                     <button type="button" class="icon-btn" id="btn-settings-top" title="全局设置" aria-label="全局设置">
                         <svg><use href="#i-settings"/></svg>
                     </button>
+                    <button type="button" class="icon-btn" id="btn-toggle-links" title="展开/收起右侧链接栏 (⇧⌘\)" aria-label="右侧链接栏" aria-expanded="true" hidden>
+                        <svg><use href="#i-link"/></svg>
+                    </button>
                 </div>
             </header>
 
@@ -263,21 +270,25 @@
                         <article class="markdown-body" id="preview-body"></article>
                     </section>
                 </div>
-
-                <!-- Backlinks & Outgoing Links Footer -->
-                <section class="links-dock" id="links-dock">
-                    <div class="links-dock-head">
-                        <button type="button" class="links-dock-toggle" id="btn-toggle-links-dock" aria-expanded="true">
-                            <svg class="dock-chevron"><use href="#i-chevron-down"/></svg>
-                            <svg><use href="#i-link"/></svg>
-                            <span id="links-dock-title">反向链接 (0) · 出链 (0)</span>
-                        </button>
-                        <span class="note-meta-stat" id="note-meta-stat"></span>
-                    </div>
-                    <div class="links-dock-body" id="links-dock-body"></div>
-                </section>
             </main>
         </div>
+
+        <!-- Right Sidebar: Backlinks & Outgoing Links -->
+        <aside class="links-dock" id="links-dock" aria-label="反向链接与出链" hidden>
+            <div class="links-dock-head">
+                <div class="links-dock-heading">
+                    <svg><use href="#i-link"/></svg>
+                    <span id="links-dock-title">链接与反向链接</span>
+                </div>
+                <button type="button" class="icon-btn" id="btn-close-links-dock" title="收起右侧链接栏 (⇧⌘\)" aria-label="收起右侧链接栏">
+                    <svg><use href="#i-sidebar-right"/></svg>
+                </button>
+            </div>
+            <div class="links-dock-body" id="links-dock-body"></div>
+            <footer class="links-dock-footer">
+                <span class="note-meta-stat" id="note-meta-stat"></span>
+            </footer>
+        </aside>
     </div>
 
     <!-- Quick Switcher Modal (Cmd/Ctrl + K or O) -->
@@ -364,8 +375,8 @@
                     </div>
                     <div class="setting-row">
                         <div>
-                            <div class="setting-label">显示双链与反向链接栏</div>
-                            <div class="setting-sub">在笔记底部展示反向链接与出链</div>
+                            <div class="setting-label">显示右侧链接与反向链接栏</div>
+                            <div class="setting-sub">在右侧边栏展示当前笔记的反向链接与出链</div>
                         </div>
                         <label class="switch">
                             <input type="checkbox" id="set-backlinks">
@@ -436,6 +447,7 @@
                         <div class="shortcut-row"><span>切换编辑 / 分栏 / 阅读</span><span><kbd>⌘/Ctrl</kbd> <kbd>E</kbd></span></div>
                         <div class="shortcut-row"><span>立即保存并触发云同步</span><span><kbd>⌘/Ctrl</kbd> <kbd>S</kbd></span></div>
                         <div class="shortcut-row"><span>展开 / 收起左侧边栏</span><span><kbd>⌘/Ctrl</kbd> <kbd>\</kbd></span></div>
+                        <div class="shortcut-row"><span>展开 / 收起右侧链接栏</span><span><kbd>⇧</kbd> <kbd>⌘/Ctrl</kbd> <kbd>\</kbd></span></div>
                         <div class="shortcut-row"><span>在当前 Vault 中全文搜索</span><span><kbd>⇧</kbd> <kbd>⌘/Ctrl</kbd> <kbd>F</kbd></span></div>
                         <div class="shortcut-row"><span>历史记录后退 / 前进</span><span><kbd>⌥/Alt</kbd> <kbd>←</kbd> / <kbd>→</kbd></span></div>
                         <div class="shortcut-row"><span>编辑器内双链自动补全</span><span>输入 <code>[[</code></span></div>
