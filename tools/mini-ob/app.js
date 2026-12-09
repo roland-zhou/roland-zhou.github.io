@@ -51,6 +51,7 @@ import {
 } from './history.js';
 
 const RELEASES = [
+    { version: '1.4.1', note: '删除笔记或文件夹时，确认框改为就近弹出在右键菜单或操作按钮附近，减少鼠标移动距离' },
     { version: '1.4.0', note: '新增笔记历史版本与最近删除（回收站）功能：自动记录编辑快照、大幅删减/删除/同步覆写前自动备份，支持逐行对比当前版本、预览、一键恢复或另存副本，并支持 Cloudflare 云端历史版本存档' },
     { version: '1.3.1', note: '双链升级为 Obsidian 风格全局最短文件名引用：唯一文件名直接用 [[文件名]]，多目录同名冲突时自动将既有 [[文件名]] 升级为 [[路径|文件名]]；并禁止文件名与目录名使用 / \\ | [ ] # ^ 等冲突字符' },
     { version: '1.3.0', note: '全面支持多级目录层级：新增新建/嵌套子文件夹（空目录持久化）、目录右键导入、树形层级引导线、拖拽移动笔记与文件夹及顶栏多级面包屑导航' },
@@ -208,6 +209,7 @@ const els = {
     lightbox: $('lightbox'),
     lightboxImg: $('lightbox-img'),
     confirmModal: $('confirm-modal'),
+    confirmDialog: $('confirm-dialog'),
     confirmTitle: $('confirm-title'),
     confirmDesc: $('confirm-desc'),
     confirmCancel: $('confirm-cancel'),
@@ -244,13 +246,70 @@ function showToast(msg, kind = 'info', duration = 2800) {
 }
 
 let confirmResolver = null;
-function askConfirm({ title, desc, okText = '确认', danger = true }) {
+let confirmAnchorEl = null;
+
+function resetConfirmAnchor() {
+    if (confirmAnchorEl) {
+        confirmAnchorEl.classList.remove('is-context-open');
+        confirmAnchorEl = null;
+    }
+    els.confirmModal.classList.remove('is-anchored');
+    els.confirmDialog.style.left = '';
+    els.confirmDialog.style.top = '';
+    els.confirmDialog.style.visibility = '';
+}
+
+function positionConfirmDialog(anchor) {
+    const pad = 12;
+    const width = els.confirmDialog.offsetWidth;
+    const height = els.confirmDialog.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const maxX = Math.max(pad, vw - width - pad);
+    const maxY = Math.max(pad, vh - height - pad);
+    let left;
+    let top;
+    if (anchor.placement === 'below-end') {
+        left = anchor.x - width;
+        top = anchor.y;
+    } else {
+        left = anchor.x - width * 0.55;
+        top = anchor.y - height * 0.5;
+    }
+    left = Math.max(pad, Math.min(left, maxX));
+    top = Math.max(pad, Math.min(top, maxY));
+    els.confirmDialog.style.left = `${Math.round(left)}px`;
+    els.confirmDialog.style.top = `${Math.round(top)}px`;
+}
+
+function askConfirm({ title, desc, okText = '确认', danger = true, anchor = null }) {
     closeContextMenu();
+    resetConfirmAnchor();
     els.confirmTitle.textContent = title;
     els.confirmDesc.textContent = desc;
     els.confirmOk.textContent = okText;
     els.confirmOk.className = danger ? 'btn danger' : 'btn primary';
-    els.confirmModal.hidden = false;
+
+    const useAnchor = Boolean(
+        anchor
+        && Number.isFinite(anchor.x)
+        && Number.isFinite(anchor.y)
+        && window.innerWidth > 640
+    );
+    if (useAnchor) {
+        if (anchor.anchorEl && anchor.anchorEl.isConnected) {
+            confirmAnchorEl = anchor.anchorEl;
+            confirmAnchorEl.classList.add('is-context-open');
+        }
+        els.confirmModal.classList.add('is-anchored');
+        els.confirmDialog.style.visibility = 'hidden';
+        els.confirmModal.hidden = false;
+        positionConfirmDialog(anchor);
+        els.confirmDialog.style.visibility = '';
+    } else {
+        els.confirmModal.hidden = false;
+    }
+
     return new Promise(resolve => {
         confirmResolver = resolve;
     });
@@ -258,6 +317,7 @@ function askConfirm({ title, desc, okText = '确认', danger = true }) {
 
 function resolveConfirm(val) {
     els.confirmModal.hidden = true;
+    resetConfirmAnchor();
     const r = confirmResolver;
     confirmResolver = null;
     if (r) r(val);
@@ -1174,7 +1234,7 @@ async function exportNoteMarkdown(noteId) {
     showToast(`已导出「${filename}」`);
 }
 
-async function deleteNoteById(noteId) {
+async function deleteNoteById(noteId, { anchor = null } = {}) {
     const note = vaultNotes.find(n => n.id === noteId);
     if (!note) return;
     const ok = await askConfirm({
@@ -1182,6 +1242,7 @@ async function deleteNoteById(noteId) {
         desc: '笔记将从当前 Vault 中删除（同步后其他设备也会移除）。',
         okText: '删除笔记',
         danger: true,
+        anchor,
     });
     if (!ok) return;
 
@@ -1222,9 +1283,9 @@ async function deleteNoteById(noteId) {
     showToast('笔记已删除');
 }
 
-async function deleteActiveNote() {
+async function deleteActiveNote({ anchor = null } = {}) {
     if (!activeNoteId) return;
-    await deleteNoteById(activeNoteId);
+    await deleteNoteById(activeNoteId, { anchor });
 }
 
 function getNotesInFolder(folderPath) {
@@ -1561,7 +1622,7 @@ async function promptRenameFolder(oldFolderPath) {
     await renameOrMoveFolder(oldFolderPath, check.value, { toastPrefix: '文件夹已更新' });
 }
 
-async function deleteFolder(folderPath) {
+async function deleteFolder(folderPath, { anchor = null } = {}) {
     const clean = normalizeFolderPath(folderPath);
     if (!clean) return;
     const targets = getNotesInFolder(clean);
@@ -1577,6 +1638,7 @@ async function deleteFolder(folderPath) {
             desc: `将删除该文件夹及其下共 ${descParts.join('和 ')}${targets.length > 0 ? '（同步后其他设备也会移除）' : ''}。`,
             okText: '删除文件夹',
             danger: true,
+            anchor,
         });
         if (!ok) return;
     }
@@ -3214,7 +3276,7 @@ function bindEvents() {
             { label: '复制双链 [[...]]', icon: '#i-link', run: () => copyNoteWikilink(noteId) },
             { label: '导出为 .md', icon: '#i-download', run: () => exportNoteMarkdown(noteId) },
             { type: 'sep' },
-            { label: '删除笔记', icon: '#i-trash', danger: true, run: () => deleteNoteById(noteId) },
+            { label: '删除笔记', icon: '#i-trash', danger: true, run: ({ anchor } = {}) => deleteNoteById(noteId, { anchor }) },
         ], anchorEl);
     };
 
@@ -3242,7 +3304,7 @@ function bindEvents() {
         }
         items.push(
             { type: 'sep' },
-            { label: '删除文件夹', icon: '#i-trash', danger: true, run: () => deleteFolder(folderPath) },
+            { label: '删除文件夹', icon: '#i-trash', danger: true, run: ({ anchor } = {}) => deleteFolder(folderPath, { anchor }) },
         );
         openContextMenu(x, y, items, anchorEl);
     };
@@ -3534,8 +3596,16 @@ function bindEvents() {
         if (!btn) return;
         const idx = Number(btn.dataset.ctxIdx);
         const item = ctxMenuState?.actionItems?.[idx];
+        const anchorEl = ctxMenuState?.anchorEl || null;
+        const btnRect = btn.getBoundingClientRect();
+        const isPointer = e.clientX !== 0 || e.clientY !== 0;
+        const anchor = {
+            x: isPointer ? e.clientX : btnRect.left + btnRect.width / 2,
+            y: isPointer ? e.clientY : btnRect.top + btnRect.height / 2,
+            anchorEl,
+        };
         closeContextMenu();
-        if (item?.run) item.run();
+        if (item?.run) item.run({ anchor });
     });
     els.contextMenu.addEventListener('keydown', (e) => {
         if (!ctxMenuState) return;
@@ -3592,7 +3662,16 @@ function bindEvents() {
         await handleImageFiles(els.imageFileInput.files);
         els.imageFileInput.value = '';
     });
-    els.btnDeleteNote.addEventListener('click', () => deleteActiveNote());
+    els.btnDeleteNote.addEventListener('click', () => {
+        const rect = els.btnDeleteNote.getBoundingClientRect();
+        deleteActiveNote({
+            anchor: {
+                x: rect.right,
+                y: rect.bottom + 8,
+                placement: 'below-end',
+            },
+        });
+    });
     els.btnNoteHistory.addEventListener('click', () => openHistoryModal(activeNoteId));
     els.btnTrashSide.addEventListener('click', () => openTrashModal());
 
@@ -4050,6 +4129,12 @@ function bindEvents() {
     els.confirmOk.addEventListener('click', () => resolveConfirm(true));
     els.confirmModal.addEventListener('click', (e) => {
         if (e.target === els.confirmModal) resolveConfirm(false);
+    });
+    els.confirmModal.addEventListener('contextmenu', (e) => {
+        if (e.target === els.confirmModal && els.confirmModal.classList.contains('is-anchored')) {
+            e.preventDefault();
+            resolveConfirm(false);
+        }
     });
     els.promptCancel.addEventListener('click', () => resolvePrompt(null));
     els.promptForm.addEventListener('submit', (e) => {

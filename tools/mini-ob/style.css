@@ -2361,6 +2361,48 @@ code {
     margin-top: 16px;
 }
 
+.modal-backdrop.is-anchored {
+    background: rgba(15, 14, 13, 0.12);
+    backdrop-filter: none;
+    padding: 0;
+    display: block;
+}
+
+.modal-backdrop.is-anchored .confirm-dialog {
+    position: fixed;
+    width: min(332px, calc(100vw - 24px));
+    max-width: 332px;
+    padding: 15px 16px;
+    border-radius: 12px;
+    box-shadow: var(--shadow-lg);
+    animation: confirmPopIn 0.12s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.modal-backdrop.is-anchored .confirm-dialog h3 {
+    font-size: 15px;
+    margin-bottom: 6px;
+}
+
+.modal-backdrop.is-anchored .confirm-dialog .dialog-desc {
+    font-size: 12.5px;
+    margin-bottom: 0;
+}
+
+.modal-backdrop.is-anchored .confirm-actions {
+    margin-top: 14px;
+}
+
+@keyframes confirmPopIn {
+    from {
+        opacity: 0;
+        transform: scale(0.96);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
 .prompt-dialog {
     max-width: 420px;
 }
