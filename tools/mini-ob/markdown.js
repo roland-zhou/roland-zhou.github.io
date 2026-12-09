@@ -271,21 +271,41 @@ export function buildLinkIndex(vaultNotes) {
     return { backlinksById, outgoingById };
 }
 
+export function hasDuplicateBasename(note, vaultNotes) {
+    if (!note || !Array.isArray(vaultNotes)) return false;
+    const baseLower = noteDisplayName(note.path).toLowerCase();
+    return vaultNotes.some(
+        n => n.deletedAt == null && n.id !== note.id && noteDisplayName(n.path).toLowerCase() === baseLower
+    );
+}
+
 /**
- * Rewrite [[wikilinks]] in `content` when a note is renamed from `oldPath` to `newPath`.
- * Skips fenced code blocks and inline code spans.
+ * Obsidian-style shortest wikilink target for a note:
+ *   - Unique basename across the vault -> `[[filename]]` (regardless of folder)
+ *   - Duplicate basename in different folders -> `[[vault/relative/path|filename]]`
+ *     (or `[[filename]]` when the note itself sits at the vault root, since its relative path IS its filename)
  */
-export function rewriteWikilinksOnRename(content, oldPath, newPath) {
-    const oldFull = notePathWithoutExt(oldPath);
-    const newFull = notePathWithoutExt(newPath);
-    const oldBase = noteDisplayName(oldPath);
-    const newBase = noteDisplayName(newPath);
-    if (oldFull === newFull) return { content, changed: false };
+export function formatWikilinkForNote(note, vaultNotes, { heading = '', alias = '', includeAlias = true } = {}) {
+    const base = noteDisplayName(note.path);
+    const full = notePathWithoutExt(note.path);
+    const dup = hasDuplicateBasename(note, vaultNotes);
+    const needsPath = dup && full.toLowerCase() !== base.toLowerCase();
+    const target = needsPath ? full : base;
+    const headingPart = heading ? `#${heading}` : '';
 
-    const oldFullLower = oldFull.toLowerCase();
-    const oldBaseLower = oldBase.toLowerCase();
-    const preferShort = oldFull.includes('/') ? newFull : newBase;
+    if (alias) {
+        if (!needsPath && alias === base && !heading) {
+            return target;
+        }
+        return `${target}${headingPart}|${alias}`;
+    }
+    if (needsPath && includeAlias) {
+        return `${target}${headingPart}|${base}`;
+    }
+    return `${target}${headingPart}`;
+}
 
+function transformWikilinksInMarkdown(content, replacer) {
     const lines = String(content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     let inFence = null;
     let changed = false;
@@ -313,27 +333,83 @@ export function rewriteWikilinksOnRename(content, oldPath, newPath) {
         working = working.replace(/(?<!!)\[\[([^[\]\n]+)\]\]/g, (full, inner) => {
             const parsed = parseWikilinkInner(inner);
             if (!parsed) return full;
-            const targetLower = parsed.target.toLowerCase();
-            let nextTarget = null;
-            if (targetLower === oldFullLower) {
-                nextTarget = newFull;
-            } else if (parsed.target.includes('/') && oldFullLower.endsWith(`/${targetLower}`)) {
-                nextTarget = newFull;
-            } else if (targetLower === oldBaseLower) {
-                nextTarget = newPath.includes('/') && !oldPath.includes('/') ? newFull : preferShort;
-                if (!parsed.target.includes('/')) nextTarget = newBase;
-            }
-            if (!nextTarget || nextTarget === parsed.target) return full;
+            const next = replacer(full, parsed);
+            if (!next || next === full) return full;
             changed = true;
-            const headingPart = parsed.heading ? `#${parsed.heading}` : '';
-            const aliasPart = parsed.alias ? `|${parsed.alias}` : '';
-            return `[[${nextTarget}${headingPart}${aliasPart}]]`;
+            return next;
         });
 
         return working.replace(/\u0000IC(\d+)\u0000/g, (_, idx) => codeSlots[Number(idx)] || '');
     });
 
     return { content: updated.join('\n'), changed };
+}
+
+/**
+ * When a previously unique note (e.g. `foo/index.md`) collides with a newly created/renamed
+ * note of the same basename (`foo/bar/index.md`), rewrite existing bare `[[index]]` links
+ * to `[[foo/index|index]]` (preserving any heading or custom alias).
+ */
+export function disambiguateWikilinksForNote(content, existingNotePath) {
+    const full = notePathWithoutExt(existingNotePath);
+    const base = noteDisplayName(existingNotePath);
+    // Notes at vault root already have relative path === basename (`[[index]]`)
+    if (!full || full.toLowerCase() === base.toLowerCase()) {
+        return { content, changed: false };
+    }
+    const baseLower = base.toLowerCase();
+
+    return transformWikilinksInMarkdown(content, (fullMatch, parsed) => {
+        if (parsed.target.includes('/')) return fullMatch;
+        if (parsed.target.toLowerCase() !== baseLower) return fullMatch;
+        const headingPart = parsed.heading ? `#${parsed.heading}` : '';
+        const aliasPart = parsed.alias ? `|${parsed.alias}` : `|${base}`;
+        return `[[${full}${headingPart}${aliasPart}]]`;
+    });
+}
+
+/**
+ * Rewrite [[wikilinks]] in `content` when a note is renamed or moved from `oldPath` to `newPath`.
+ * Uses Obsidian-style global shortest names when unique, and `[[path|name]]` when basenames collide.
+ * Skips fenced code blocks and inline code spans.
+ */
+export function rewriteWikilinksOnRename(content, oldPath, newPath, options = {}) {
+    const oldFull = notePathWithoutExt(oldPath);
+    const newFull = notePathWithoutExt(newPath);
+    const oldBase = noteDisplayName(oldPath);
+    const newBase = noteDisplayName(newPath);
+    if (oldFull === newFull) return { content, changed: false };
+
+    const oldWasUnique = options.oldWasUnique !== false;
+    const newIsUnique = options.newIsUnique !== false;
+    const oldFullLower = oldFull.toLowerCase();
+    const oldBaseLower = oldBase.toLowerCase();
+    const newNeedsPath = !newIsUnique && newFull.toLowerCase() !== newBase.toLowerCase();
+    const nextTargetBase = newNeedsPath ? newFull : newBase;
+
+    return transformWikilinksInMarkdown(content, (fullMatch, parsed) => {
+        const targetLower = parsed.target.toLowerCase();
+        const matchedFull = targetLower === oldFullLower;
+        const matchedSuffix = !matchedFull
+            && parsed.target.includes('/')
+            && oldFullLower.endsWith(`/${targetLower}`);
+        const matchedBase = !matchedFull
+            && !parsed.target.includes('/')
+            && targetLower === oldBaseLower
+            && oldWasUnique;
+
+        if (!matchedFull && !matchedSuffix && !matchedBase) return fullMatch;
+
+        const headingPart = parsed.heading ? `#${parsed.heading}` : '';
+        const hadCustomAlias = Boolean(parsed.alias) && parsed.alias.toLowerCase() !== oldBaseLower;
+        let aliasPart = '';
+        if (hadCustomAlias) {
+            aliasPart = `|${parsed.alias}`;
+        } else if (newNeedsPath) {
+            aliasPart = `|${newBase}`;
+        }
+        return `[[${nextTargetBase}${headingPart}${aliasPart}]]`;
+    });
 }
 
 /* ---------- Fuzzy Matching (Quick Switcher & Autocomplete) ---------- */
@@ -407,7 +483,7 @@ function renderInline(text, ctx) {
         const parsed = parseWikilinkInner(inner);
         if (!parsed) return escapeHtml(full);
         const resolved = resolveWikilink(parsed.target, ctx.vaultNotes);
-        const display = parsed.alias || (parsed.heading ? `${parsed.target} › ${parsed.heading}` : noteDisplayName(parsed.target));
+        const display = parsed.alias || (parsed.heading ? `${noteDisplayName(parsed.target)} › ${parsed.heading}` : noteDisplayName(parsed.target));
         const cls = resolved ? 'wikilink' : 'wikilink is-unresolved';
         const noteIdAttr = resolved ? ` data-note-id="${escapeHtml(resolved.id)}"` : '';
         return stash(

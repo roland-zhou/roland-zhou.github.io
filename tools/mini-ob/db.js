@@ -24,7 +24,61 @@ export const DEFAULT_SETTINGS = {
     foldersByVault: {},     // { [vaultId]: ['dir', 'dir/sub'] }
 };
 
-/* ---------- Path Helpers ---------- */
+/* ---------- Path Helpers & Filename Validation ---------- */
+
+// Forbidden inside any single filename or folder name (path/FS separators & [[wikilink#heading^block|alias]] syntax)
+export const INVALID_SEGMENT_CHARS_RE = /[<>:"/\\|?*\[\]#^\x00-\x1f\x7f]/;
+const INVALID_SEGMENT_CHARS_GLOBAL_RE = /[<>:"/\\|?*\[\]#^\x00-\x1f\x7f]/g;
+export const INVALID_FILENAME_HINT = '/ \\ | [ ] # ^ : * ? " < >';
+export const INVALID_PATH_CHAR_HINT = '\\ | [ ] # ^ : * ? " < >';
+
+export function validateNoteFileName(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) {
+        return { ok: false, message: '文件名不能为空' };
+    }
+    if (INVALID_SEGMENT_CHARS_RE.test(trimmed)) {
+        return { ok: false, message: `文件名不能包含 ${INVALID_FILENAME_HINT} 等字符` };
+    }
+    const stem = trimmed.replace(/\.md$/i, '').trim();
+    if (!stem || stem === '.' || stem === '..') {
+        return { ok: false, message: '文件名无效，不能为「.」或「..」' };
+    }
+    return { ok: true, name: stem };
+}
+
+export function validatePathInput(raw, { allowEmpty = false, kind = '路径', isNotePath = false } = {}) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) {
+        return allowEmpty
+            ? { ok: true, value: '' }
+            : { ok: false, message: `${kind}不能为空` };
+    }
+    if (trimmed.includes('\\')) {
+        return { ok: false, message: `${kind}不能包含「\\」，请使用「/」分隔多级目录` };
+    }
+    const rawParts = trimmed.split('/').map(p => p.trim()).filter(Boolean);
+    if (!rawParts.length) {
+        return allowEmpty
+            ? { ok: true, value: '' }
+            : { ok: false, message: `${kind}不能为空` };
+    }
+    for (const seg of rawParts) {
+        if (seg === '.' || seg === '..') {
+            return { ok: false, message: `${kind}不能包含「.」或「..」` };
+        }
+        if (INVALID_SEGMENT_CHARS_RE.test(seg)) {
+            return { ok: false, message: `${kind}不能包含 ${INVALID_PATH_CHAR_HINT} 等字符` };
+        }
+    }
+    if (isNotePath) {
+        const lastStem = rawParts[rawParts.length - 1].replace(/\.md$/i, '').trim();
+        if (!lastStem || lastStem === '.' || lastStem === '..') {
+            return { ok: false, message: '笔记文件名无效' };
+        }
+    }
+    return { ok: true, value: rawParts.join('/') };
+}
 
 export function normalizeNotePath(raw) {
     let s = String(raw || '')
@@ -33,12 +87,16 @@ export function normalizeNotePath(raw) {
         .trim();
     const parts = s
         .split('/')
-        .map(p => p.trim().replace(/[<>:"|?*]/g, ''))
+        .map(p => p.trim().replace(INVALID_SEGMENT_CHARS_GLOBAL_RE, ''))
         .filter(p => p && p !== '.' && p !== '..');
     if (parts.length === 0) return '未命名笔记.md';
     let last = parts[parts.length - 1];
-    if (!/\.md$/i.test(last)) last = `${last}.md`;
-    parts[parts.length - 1] = last;
+    const stem = last.replace(/\.md$/i, '').trim();
+    if (!stem || stem === '.' || stem === '..') {
+        parts[parts.length - 1] = '未命名笔记.md';
+    } else {
+        parts[parts.length - 1] = `${stem}.md`;
+    }
     return parts.join('/');
 }
 
@@ -57,7 +115,7 @@ export function normalizeFolderPath(raw) {
         .replace(/\\/g, '/')
         .replace(/[\x00-\x1f\x7f]/g, '')
         .split('/')
-        .map(p => p.trim().replace(/[<>:"|?*]/g, ''))
+        .map(p => p.trim().replace(INVALID_SEGMENT_CHARS_GLOBAL_RE, ''))
         .filter(p => p && p !== '.' && p !== '..')
         .join('/');
 }

@@ -605,7 +605,7 @@ function renderInactiveTokensHtml(tokens, ctx, lineIndex) {
             case 'wikilink': {
                 const { parsed } = tok;
                 const resolved = resolveWikilink(parsed.target, ctx.vaultNotes);
-                const display = parsed.alias || (parsed.heading ? `${parsed.target} › ${parsed.heading}` : noteDisplayName(parsed.target));
+                const display = parsed.alias || (parsed.heading ? `${noteDisplayName(parsed.target)} › ${parsed.heading}` : noteDisplayName(parsed.target));
                 const cls = resolved ? 'wikilink' : 'wikilink is-unresolved';
                 const noteIdAttr = resolved ? ` data-note-id="${escapeHtml(resolved.id)}"` : '';
                 const title = resolved

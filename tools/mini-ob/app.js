@@ -8,6 +8,9 @@ import {
     writeSettings,
     normalizeNotePath,
     normalizeFolderPath,
+    validateNoteFileName,
+    validatePathInput,
+    INVALID_FILENAME_HINT,
     noteDisplayName,
     notePathWithoutExt,
     noteFolder,
@@ -21,6 +24,8 @@ import {
     buildLinkIndex,
     findWikilinkTrigger,
     resolveWikilink,
+    formatWikilinkForNote,
+    disambiguateWikilinksForNote,
     rewriteWikilinksOnRename,
     fuzzyScore,
     toggleTaskAtLine,
@@ -36,6 +41,7 @@ import {
 } from './sync.js';
 
 const RELEASES = [
+    { version: '1.3.1', note: '双链升级为 Obsidian 风格全局最短文件名引用：唯一文件名直接用 [[文件名]]，多目录同名冲突时自动将既有 [[文件名]] 升级为 [[路径|文件名]]；并禁止文件名与目录名使用 / \\ | [ ] # ^ 等冲突字符' },
     { version: '1.3.0', note: '全面支持多级目录层级：新增新建/嵌套子文件夹（空目录持久化）、目录右键导入、树形层级引导线、拖拽移动笔记与文件夹及顶栏多级面包屑导航' },
     { version: '1.2.0', note: '左侧文件树支持自定义右键菜单：笔记支持重命名/移动、创建副本、复制双链、导出 .md 与删除；文件夹与空白处支持新建、重命名、展开折叠与删除' },
     { version: '1.1.2', note: '修复单人连续编辑笔记时因内存版本未更新导致同步误生成冲突副本的问题' },
@@ -697,7 +703,57 @@ function expandFoldersForPath(notePath) {
     expandFolderPath(noteFolder(notePath), { includeSelf: true });
 }
 
-async function createNote(rawName = '', initialContent = null) {
+async function disambiguateExistingOwnerInVault(existingOwnerPath, excludeNoteIds = new Set()) {
+    const now = Date.now();
+    const patches = [];
+    let updatedCount = 0;
+    let activeContentChanged = false;
+
+    for (const other of vaultNotes) {
+        if (excludeNoteIds.has(other.id)) continue;
+        const rewritten = disambiguateWikilinksForNote(other.content, existingOwnerPath);
+        if (!rewritten.changed) continue;
+        other.content = rewritten.content;
+        other.contentHash = await sha256Hex(other.content);
+        other.updatedAt = now;
+        other.dirty = true;
+        patches.push({
+            id: other.id,
+            patch: {
+                content: other.content,
+                contentHash: other.contentHash,
+                updatedAt: now,
+                dirty: true,
+            },
+        });
+        updatedCount++;
+        if (other.id === activeNoteId) activeContentChanged = true;
+    }
+
+    if (patches.length) {
+        const savedNotes = await db.patchNotes(patches);
+        const savedById = new Map(savedNotes.map(n => [n.id, n]));
+        for (const item of vaultNotes) {
+            const s = savedById.get(item.id);
+            if (s) Object.assign(item, s);
+        }
+        if (activeContentChanged && editor) {
+            const active = getActiveNote();
+            if (active) {
+                editor.setValue(active.content, { preserveSelection: true, resetHistory: false });
+                updateNoteMetaStat(active.content);
+            }
+        }
+    }
+
+    return {
+        updatedCount,
+        existingFull: notePathWithoutExt(existingOwnerPath),
+        base: noteDisplayName(existingOwnerPath),
+    };
+}
+
+async function createNote(rawName = '', initialContent = null, { announceCreate = false } = {}) {
     await flushPendingSave();
     const rawTrimmed = rawName.trim() || `未命名笔记`;
     let baseName = rawTrimmed;
@@ -709,6 +765,9 @@ async function createNote(rawName = '', initialContent = null) {
     }
     const path = makeUniquePath(baseName);
     const title = noteDisplayName(path);
+    const titleLower = title.toLowerCase();
+    const priorSameBase = vaultNotes.filter(n => noteDisplayName(n.path).toLowerCase() === titleLower);
+
     const content = initialContent !== null ? initialContent : `# ${title}\n\n`;
     const now = Date.now();
     const note = {
@@ -729,6 +788,12 @@ async function createNote(rawName = '', initialContent = null) {
 
     await db.putNote(note);
     vaultNotes.push(note);
+
+    let disambig = null;
+    if (priorSameBase.length === 1) {
+        disambig = await disambiguateExistingOwnerInVault(priorSameBase[0].path, new Set([note.id]));
+    }
+
     linkIndex = buildLinkIndex(vaultNotes);
     expandFoldersForPath(path);
     sync?.markDirty();
@@ -739,6 +804,16 @@ async function createNote(rawName = '', initialContent = null) {
     }
     // Place cursor at end
     editor?.focus(true);
+
+    if (disambig && disambig.updatedCount > 0) {
+        showToast(
+            `同名冲突：已将 ${disambig.updatedCount} 篇笔记中的 [[${disambig.base}]] 更新为 [[${disambig.existingFull}|${disambig.base}]]`,
+            'info',
+            4200
+        );
+    } else if (announceCreate) {
+        showToast(`已创建笔记「${title}」`);
+    }
     return note;
 }
 
@@ -750,8 +825,12 @@ async function openOrCreateByTarget(target) {
         await selectNote(resolved.id, { recordHistory: true });
         return;
     }
-    const created = await createNote(cleanTarget);
-    showToast(`已创建笔记「${noteDisplayName(created.path)}」`);
+    const check = validatePathInput(cleanTarget, { allowEmpty: false, kind: '笔记路径', isNotePath: true });
+    if (!check.ok) {
+        showToast(check.message, 'warn');
+        return;
+    }
+    await createNote(check.value, null, { announceCreate: true });
 }
 
 async function renameNoteById(noteId, rawInput, { isFullPath = false, isMove = false } = {}) {
@@ -764,11 +843,10 @@ async function renameNoteById(noteId, rawInput, { isFullPath = false, isMove = f
         return false;
     }
 
-    // If not full-path mode and user didn't include a slash, keep the existing folder prefix
     const folder = noteFolder(initialNote.path);
     const candidate = isFullPath
         ? trimmed
-        : (trimmed.includes('/') ? trimmed : (folder ? `${folder}/${trimmed}` : trimmed));
+        : (folder ? `${folder}/${trimmed}` : trimmed);
     const normalizedCandidate = normalizeNotePath(candidate);
     const candFolder = noteFolder(normalizedCandidate);
     const nextPath = candFolder
@@ -796,41 +874,77 @@ async function renameNoteById(noteId, rawInput, { isFullPath = false, isMove = f
     const oldPath = note.path;
     const oldFolder = noteFolder(oldPath);
     const nextFolder = noteFolder(nextPath);
+    const oldBaseLower = noteDisplayName(oldPath).toLowerCase();
+    const newBaseLower = noteDisplayName(nextPath).toLowerCase();
+
+    const oldOtherSameBase = vaultNotes.filter(
+        n => n.id !== note.id && noteDisplayName(n.path).toLowerCase() === oldBaseLower
+    );
+    const newOtherSameBase = vaultNotes.filter(
+        n => n.id !== note.id && noteDisplayName(n.path).toLowerCase() === newBaseLower
+    );
+    const oldWasUnique = oldOtherSameBase.length === 0;
+    const newIsUnique = newOtherSameBase.length === 0;
+    const disambiguateOwnerPath = (oldBaseLower !== newBaseLower && newOtherSameBase.length === 1)
+        ? newOtherSameBase[0].path
+        : '';
+
     const now = Date.now();
     note.path = nextPath;
     note.updatedAt = now;
     note.dirty = true;
 
-    const notePatches = [{
-        id: note.id,
-        patch: { path: nextPath, updatedAt: now, dirty: true },
-    }];
+    const patchMap = new Map();
+    const mergePatch = (id, partial) => {
+        patchMap.set(id, { ...(patchMap.get(id) || {}), ...partial });
+    };
+    mergePatch(note.id, { path: nextPath, updatedAt: now, dirty: true });
+
     let updatedLinksCount = 0;
+    let disambiguatedCount = 0;
     let activeContentChanged = false;
 
-    // Auto-update [[wikilinks]] in all notes of the same vault
+    // 1. Disambiguate any previously-unique owner if new basename collides
+    // 2. Rewrite links pointing to the renamed/moved note using global-shortest-name rules
     for (const other of vaultNotes) {
-        if (other.id === note.id) continue;
-        const rewritten = rewriteWikilinksOnRename(other.content, oldPath, nextPath);
+        let content = other.content;
+        let disambigChanged = false;
+        let renameChanged = false;
+
+        if (disambiguateOwnerPath) {
+            const d = disambiguateWikilinksForNote(content, disambiguateOwnerPath);
+            if (d.changed) {
+                content = d.content;
+                disambigChanged = true;
+            }
+        }
+        const rewritten = rewriteWikilinksOnRename(content, oldPath, nextPath, {
+            oldWasUnique,
+            newIsUnique,
+        });
         if (rewritten.changed) {
-            other.content = rewritten.content;
+            content = rewritten.content;
+            renameChanged = true;
+        }
+
+        if (disambigChanged || renameChanged) {
+            other.content = content;
             other.contentHash = await sha256Hex(other.content);
             other.updatedAt = now;
             other.dirty = true;
-            notePatches.push({
-                id: other.id,
-                patch: {
-                    content: other.content,
-                    contentHash: other.contentHash,
-                    updatedAt: now,
-                    dirty: true,
-                },
+            mergePatch(other.id, {
+                content: other.content,
+                contentHash: other.contentHash,
+                updatedAt: now,
+                dirty: true,
             });
-            updatedLinksCount++;
+            if (renameChanged) updatedLinksCount++;
+            if (disambigChanged) disambiguatedCount++;
             if (other.id === activeNoteId) activeContentChanged = true;
         }
     }
 
+    const notePatches = [...patchMap.entries()].map(([id, patch]) => ({ id, patch }));
     const savedNotes = await db.patchNotes(notePatches);
     const savedById = new Map(savedNotes.map(n => [n.id, n]));
     for (const item of vaultNotes) {
@@ -858,7 +972,12 @@ async function renameNoteById(noteId, rawInput, { isFullPath = false, isMove = f
         renderLinksDock();
     }
 
-    if (isMove) {
+    if (disambiguatedCount > 0) {
+        const ownerFull = notePathWithoutExt(disambiguateOwnerPath);
+        const base = noteDisplayName(nextPath);
+        const extra = updatedLinksCount > 0 ? `，并同步更新 ${updatedLinksCount} 篇关联双链` : '';
+        showToast(`同名冲突：已将 ${disambiguatedCount} 篇笔记中的 [[${base}]] 更新为 [[${ownerFull}|${base}]]${extra}`, 'info', 4200);
+    } else if (isMove) {
         const destLabel = nextFolder ? `「${nextFolder}」` : '根目录';
         if (updatedLinksCount > 0) {
             showToast(`已移动至${destLabel}并更新 ${updatedLinksCount} 篇笔记中的双链`);
@@ -868,32 +987,76 @@ async function renameNoteById(noteId, rawInput, { isFullPath = false, isMove = f
     } else if (updatedLinksCount > 0) {
         showToast(`已重命名并自动更新 ${updatedLinksCount} 篇笔记中的双链`);
     } else if (isFullPath) {
-        showToast(`已重命名为「${notePathWithoutExt(nextPath)}」`);
+        showToast(`已重命名为「${noteDisplayName(nextPath)}」`);
     }
     return true;
 }
 
 async function renameActiveNote(rawInput) {
-    if (!activeNoteId) return;
-    await renameNoteById(activeNoteId, rawInput, { isFullPath: false });
+    const note = getActiveNote();
+    if (!note) return;
+    const trimmed = String(rawInput || '').trim();
+    if (!trimmed) {
+        renderTitleBar(note);
+        return;
+    }
+    const check = validateNoteFileName(trimmed);
+    if (!check.ok) {
+        showToast(check.message, 'warn');
+        renderTitleBar(note);
+        return;
+    }
+    if (check.name === noteDisplayName(note.path)) {
+        renderTitleBar(note);
+        return;
+    }
+    const folder = noteFolder(note.path);
+    const nextPath = folder ? `${folder}/${check.name}` : check.name;
+    await renameNoteById(note.id, nextPath, { isFullPath: true });
 }
 
 async function promptRenameNote(noteId) {
     const note = vaultNotes.find(n => n.id === noteId);
     if (!note) return;
-    const current = notePathWithoutExt(note.path);
-    const lastSlash = current.lastIndexOf('/');
+    const currentName = noteDisplayName(note.path);
     const next = await askPrompt({
-        title: '重命名 / 移动笔记',
-        desc: '输入新名称；包含「/」可移动到指定目录（如 文件夹/笔记名），双链会自动更新。',
-        value: current,
-        placeholder: '例如：项目/想法收件箱',
+        title: '重命名笔记',
+        desc: `输入新的文件名（不能包含 ${INVALID_FILENAME_HINT}），关联双链会自动更新。`,
+        value: currentName,
+        placeholder: '例如：想法收件箱',
         okText: '保存',
-        selectStart: lastSlash >= 0 ? lastSlash + 1 : 0,
-        selectEnd: current.length,
+        selectStart: 0,
+        selectEnd: currentName.length,
     });
     if (next === null) return;
-    await renameNoteById(noteId, next, { isFullPath: true });
+    const check = validateNoteFileName(next);
+    if (!check.ok) {
+        showToast(check.message, 'warn');
+        return;
+    }
+    const folder = noteFolder(note.path);
+    const nextPath = folder ? `${folder}/${check.name}` : check.name;
+    await renameNoteById(noteId, nextPath, { isFullPath: true });
+}
+
+async function promptMoveNote(noteId) {
+    const note = vaultNotes.find(n => n.id === noteId);
+    if (!note) return;
+    const currentFolder = noteFolder(note.path);
+    const next = await askPrompt({
+        title: `移动「${noteDisplayName(note.path)}」到文件夹`,
+        desc: '输入目标目录路径（支持多级目录如 工作/2026，留空则移动到根目录）。',
+        value: currentFolder,
+        placeholder: '留空表示根目录，或输入：工作/项目',
+        okText: '移动',
+    });
+    if (next === null) return;
+    const check = validatePathInput(next, { allowEmpty: true, kind: '文件夹路径' });
+    if (!check.ok) {
+        showToast(check.message, 'warn');
+        return;
+    }
+    await moveNoteToFolder(noteId, check.value);
 }
 
 async function duplicateNoteById(noteId) {
@@ -901,6 +1064,8 @@ async function duplicateNoteById(noteId) {
     const note = vaultNotes.find(n => n.id === noteId);
     if (!note) return;
     const path = makeUniquePath(`${notePathWithoutExt(note.path)} 副本`);
+    const baseLower = noteDisplayName(path).toLowerCase();
+    const priorSameBase = vaultNotes.filter(n => noteDisplayName(n.path).toLowerCase() === baseLower);
     const now = Date.now();
     const copy = {
         id: uid(),
@@ -919,22 +1084,29 @@ async function duplicateNoteById(noteId) {
     };
     await db.putNote(copy);
     vaultNotes.push(copy);
+    let disambig = null;
+    if (priorSameBase.length === 1) {
+        disambig = await disambiguateExistingOwnerInVault(priorSameBase[0].path, new Set([copy.id]));
+    }
     linkIndex = buildLinkIndex(vaultNotes);
     expandFoldersForPath(path);
     sync?.markDirty();
     await selectNote(copy.id, { recordHistory: true });
-    showToast(`已创建副本「${noteDisplayName(copy.path)}」`);
+    if (disambig && disambig.updatedCount > 0) {
+        showToast(
+            `已创建副本；同名冲突已自动更新 ${disambig.updatedCount} 篇笔记中的 [[${disambig.base}]]`,
+            'info',
+            4000
+        );
+    } else {
+        showToast(`已创建副本「${noteDisplayName(copy.path)}」`);
+    }
 }
 
 async function copyNoteWikilink(noteId) {
     const note = vaultNotes.find(n => n.id === noteId);
     if (!note) return;
-    const display = noteDisplayName(note.path);
-    const hasDuplicateName = vaultNotes.some(
-        n => n.id !== note.id && noteDisplayName(n.path).toLowerCase() === display.toLowerCase()
-    );
-    const target = hasDuplicateName ? notePathWithoutExt(note.path) : display;
-    const snippet = `[[${target}]]`;
+    const snippet = `[[${formatWikilinkForNote(note, vaultNotes)}]]`;
     try {
         await navigator.clipboard.writeText(snippet);
         showToast(`已复制双链 ${snippet}`);
@@ -1104,7 +1276,12 @@ async function promptCreateFolder(parentFolder = '') {
         okText: '创建',
     });
     if (rawInput === null) return '';
-    const rel = normalizeFolderPath(rawInput);
+    const check = validatePathInput(rawInput, { allowEmpty: false, kind: '文件夹路径' });
+    if (!check.ok) {
+        showToast(check.message, 'warn');
+        return '';
+    }
+    const rel = normalizeFolderPath(check.value);
     if (!rel) {
         showToast('请输入有效的文件夹名称', 'warn');
         return '';
@@ -1192,12 +1369,21 @@ async function renameOrMoveFolder(oldFolderPath, rawNextFolder, { toastPrefix = 
             mergePatch(note.id, { path: nextPath, updatedAt: now, dirty: true });
         }
 
+        const baseCountMap = new Map();
+        for (const n of vaultNotes) {
+            const bl = noteDisplayName(n.path).toLowerCase();
+            baseCountMap.set(bl, (baseCountMap.get(bl) || 0) + 1);
+        }
+
         for (const other of vaultNotes) {
             let content = other.content;
             let changed = false;
-            for (const { note, oldPath, nextPath } of moves) {
-                if (other.id === note.id) continue;
-                const rewritten = rewriteWikilinksOnRename(content, oldPath, nextPath);
+            for (const { oldPath, nextPath } of moves) {
+                const isUnique = (baseCountMap.get(noteDisplayName(oldPath).toLowerCase()) || 0) === 1;
+                const rewritten = rewriteWikilinksOnRename(content, oldPath, nextPath, {
+                    oldWasUnique: isUnique,
+                    newIsUnique: isUnique,
+                });
                 if (rewritten.changed) {
                     content = rewritten.content;
                     changed = true;
@@ -1320,7 +1506,12 @@ async function promptRenameFolder(oldFolderPath) {
         selectEnd: oldFolderPath.length,
     });
     if (rawNext === null) return;
-    await renameOrMoveFolder(oldFolderPath, rawNext, { toastPrefix: '文件夹已更新' });
+    const check = validatePathInput(rawNext, { allowEmpty: false, kind: '文件夹路径' });
+    if (!check.ok) {
+        showToast(check.message, 'warn');
+        return;
+    }
+    await renameOrMoveFolder(oldFolderPath, check.value, { toastPrefix: '文件夹已更新' });
 }
 
 async function deleteFolder(folderPath) {
@@ -1474,7 +1665,7 @@ function renderTitleBar(note) {
         els.noteFolderCrumb.hidden = true;
     }
     els.noteTitleInput.value = noteDisplayName(note.path);
-    els.noteTitleInput.title = `${note.path}（点击修改名称，输入 目录/子目录/名称 可移动位置）`;
+    els.noteTitleInput.title = `${note.path}（点击修改文件名，不支持 ${INVALID_FILENAME_HINT}）`;
 }
 
 function updateNoteMetaStat(text) {
@@ -1570,8 +1761,9 @@ function renderLinksDock() {
     const outHtml = outgoing.length
         ? `<div class="outlink-chips">${outgoing.map(item => {
             const cls = item.resolvedNote ? 'outlink-chip' : 'outlink-chip is-unresolved';
-            const label = item.alias || item.target;
-            return `<button type="button" class="${cls}" data-jump-wikilink="${escapeHtml(item.target)}" title="[[${escapeHtml(item.target)}]]"><span>[[${escapeHtml(label)}]]</span></button>`;
+            const label = item.alias || noteDisplayName(item.target);
+            const fullTip = item.alias ? `[[${item.target}|${item.alias}]]` : `[[${item.target}]]`;
+            return `<button type="button" class="${cls}" data-jump-wikilink="${escapeHtml(item.target)}" title="${escapeHtml(fullTip)}"><span>[[${escapeHtml(label)}]]</span></button>`;
         }).join('')}</div>`
         : '<div class="links-empty">当前笔记暂无 [[双链]]</div>';
 
@@ -1761,10 +1953,16 @@ function renderSwitcherItems() {
 async function confirmSwitcherSelection(idx = switcherSel) {
     const item = switcherItems[idx];
     if (!item) return;
-    closeSwitcher();
     if (item.type === 'create') {
-        await createNote(item.query);
+        const check = validatePathInput(item.query, { allowEmpty: false, kind: '笔记路径', isNotePath: true });
+        if (!check.ok) {
+            showToast(check.message, 'warn');
+            return;
+        }
+        closeSwitcher();
+        await createNote(check.value);
     } else {
+        closeSwitcher();
         await selectNote(item.note.id, { recordHistory: true, focusEditor: true });
     }
 }
@@ -1802,15 +2000,17 @@ function checkWikilinkTrigger({ open = true } = {}) {
             type: 'note',
             label: noteDisplayName(x.note.path),
             sub: noteFolder(x.note.path),
-            insert: noteFolder(x.note.path) ? notePathWithoutExt(x.note.path) : noteDisplayName(x.note.path),
+            insert: formatWikilinkForNote(x.note, vaultNotes),
+            insertTargetOnly: formatWikilinkForNote(x.note, vaultNotes, { includeAlias: false }),
         }));
 
-    if (query && !candidates.some(c => c.label.toLowerCase() === query.toLowerCase() || c.insert.toLowerCase() === query.toLowerCase())) {
+    if (query && !candidates.some(c => c.label.toLowerCase() === query.toLowerCase() || (c.insertTargetOnly || c.insert).toLowerCase() === query.toLowerCase())) {
         candidates.push({
             type: 'new',
             label: `链接到新笔记「${query}」`,
             sub: '点击双链时自动创建',
             insert: query,
+            insertTargetOnly: query,
         });
     }
 
@@ -1859,6 +2059,7 @@ function applyWikilinkSelection(idx = wlState?.selected ?? 0) {
     let closing = ']]';
     let nextCaretOffset = 2;
 
+    let hasExistingAlias = false;
     const closeMatch = lineAfter.match(/^([^[\]|]*)\]\]/);
     if (closeMatch) {
         replaceEnd = wlState.end + closeMatch[1].length;
@@ -1870,13 +2071,15 @@ function applyWikilinkSelection(idx = wlState?.selected ?? 0) {
             replaceEnd = wlState.end + aliasMatch[1].length;
             closing = '';
             nextCaretOffset = 0;
+            hasExistingAlias = true;
         }
     }
 
-    const nextCaret = wlState.start + item.insert.length + nextCaretOffset;
+    const insertText = hasExistingAlias ? (item.insertTargetOnly || item.insert) : item.insert;
+    const nextCaret = wlState.start + insertText.length + nextCaretOffset;
     const start = wlState.start;
     hideWikilinkMenu();
-    editor.replaceRange(start, replaceEnd, item.insert + closing, nextCaret);
+    editor.replaceRange(start, replaceEnd, insertText + closing, nextCaret);
     editor.focus();
 }
 
@@ -2181,10 +2384,27 @@ async function exportCurrentVaultJson() {
     showToast(`已导出「${vault.name}」（${vaultNotes.length} 篇笔记）`);
 }
 
+function snapshotUniqueOwnersByBasename() {
+    const groups = new Map();
+    for (const n of vaultNotes) {
+        const key = noteDisplayName(n.path).toLowerCase();
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(n.path);
+    }
+    const uniqueOwners = new Map();
+    for (const [key, paths] of groups.entries()) {
+        if (paths.length === 1) uniqueOwners.set(key, paths[0]);
+    }
+    return uniqueOwners;
+}
+
 async function importMarkdownFiles(fileList, targetFolder = '') {
     const files = [...(fileList || [])];
     if (!files.length) return;
     const cleanTarget = normalizeFolderPath(targetFolder);
+    const priorUniqueOwners = snapshotUniqueOwnersByBasename();
+    const importedIds = new Set();
+    const collidedOwners = new Set();
     let count = 0;
     let lastId = '';
     for (const file of files) {
@@ -2192,6 +2412,10 @@ async function importMarkdownFiles(fileList, targetFolder = '') {
         const relName = file.webkitRelativePath ? file.webkitRelativePath : file.name;
         const rawPath = cleanTarget ? `${cleanTarget}/${relName}` : relName;
         const path = makeUniquePath(rawPath);
+        const baseLower = noteDisplayName(path).toLowerCase();
+        if (priorUniqueOwners.has(baseLower)) {
+            collidedOwners.add(priorUniqueOwners.get(baseLower));
+        }
         const now = Date.now();
         const note = {
             id: uid(),
@@ -2210,11 +2434,15 @@ async function importMarkdownFiles(fileList, targetFolder = '') {
         };
         await db.putNote(note);
         vaultNotes.push(note);
+        importedIds.add(note.id);
         expandFoldersForPath(path);
         lastId = note.id;
         count++;
     }
     if (count > 0) {
+        for (const ownerPath of collidedOwners) {
+            await disambiguateExistingOwnerInVault(ownerPath, importedIds);
+        }
         linkIndex = buildLinkIndex(vaultNotes);
         sync?.markDirty();
         await selectNote(lastId, { recordHistory: true });
@@ -2242,11 +2470,18 @@ async function importVaultJson(file) {
     for (const folder of incomingFolders) {
         addExplicitFolder(folder);
     }
+    const priorUniqueOwners = snapshotUniqueOwnersByBasename();
+    const collidedOwners = new Set();
+    const importedIds = new Set();
     const now = Date.now();
     const created = [];
     for (const item of incoming) {
         if (!item || typeof item.content !== 'string') continue;
         const path = makeUniquePath(item.path || '导入笔记.md');
+        const baseLower = noteDisplayName(path).toLowerCase();
+        if (priorUniqueOwners.has(baseLower)) {
+            collidedOwners.add(priorUniqueOwners.get(baseLower));
+        }
         const note = {
             id: uid(),
             vaultId: activeVaultId,
@@ -2264,9 +2499,13 @@ async function importVaultJson(file) {
         };
         vaultNotes.push(note);
         created.push(note);
+        importedIds.add(note.id);
     }
     if (created.length) {
         await db.putNotes(created);
+        for (const ownerPath of collidedOwners) {
+            await disambiguateExistingOwnerInVault(ownerPath, importedIds);
+        }
         linkIndex = buildLinkIndex(vaultNotes);
         sync?.markDirty();
         await selectNote(created[0].id, { recordHistory: true });
@@ -2357,7 +2596,8 @@ function bindEvents() {
     const openNoteContextMenu = (x, y, noteId, anchorEl) => {
         if (!vaultNotes.some(n => n.id === noteId)) return;
         openContextMenu(x, y, [
-            { label: '重命名 / 移动', icon: '#i-edit', run: () => promptRenameNote(noteId) },
+            { label: '重命名', icon: '#i-edit', run: () => promptRenameNote(noteId) },
+            { label: '移动到文件夹…', icon: '#i-folder', run: () => promptMoveNote(noteId) },
             { label: '创建副本', icon: '#i-copy', run: () => duplicateNoteById(noteId) },
             { label: '复制双链 [[...]]', icon: '#i-link', run: () => copyNoteWikilink(noteId) },
             { label: '导出为 .md', icon: '#i-download', run: () => exportNoteMarkdown(noteId) },
