@@ -104,6 +104,120 @@ export function extractWikilinks(markdown) {
     return links;
 }
 
+/**
+ * Detect whether the caret at `cursorPos` inside `markdown` is in an active `[[wikilink`
+ * autocomplete trigger, skipping fenced code blocks, inline code spans (closed or unclosed),
+ * embeds (`![[`), escaped brackets (`\[[`), and alias sections (`|`).
+ *
+ * Returns `{ start, end, fragment, query }` or `null`.
+ */
+export function findWikilinkTrigger(markdown, cursorPos) {
+    const text = String(markdown ?? '');
+    if (typeof cursorPos !== 'number' || cursorPos < 2 || cursorPos > text.length) {
+        return null;
+    }
+
+    const lineStart = text.lastIndexOf('\n', cursorPos - 1) + 1;
+    const lineEndIdx = text.indexOf('\n', cursorPos);
+    const lineEnd = lineEndIdx >= 0 ? lineEndIdx : text.length;
+    const line = text.slice(lineStart, lineEnd);
+    const col = cursorPos - lineStart;
+    if (col < 2) return null;
+
+    // 1. Skip fenced code blocks (``` or ~~~)
+    let inFence = null;
+    let scan = 0;
+    while (scan < lineStart) {
+        const nl = text.indexOf('\n', scan);
+        const end = nl >= 0 && nl < lineStart ? nl : lineStart;
+        const trimmed = text.slice(scan, end).trim();
+        if (!inFence) {
+            if (trimmed.startsWith('```')) inFence = '`';
+            else if (trimmed.startsWith('~~~')) inFence = '~';
+        } else if (
+            (inFence === '`' && trimmed.startsWith('```'))
+            || (inFence === '~' && trimmed.startsWith('~~~'))
+        ) {
+            inFence = null;
+        }
+        scan = end + 1;
+    }
+    const currentTrimmed = line.trim();
+    if (inFence || currentTrimmed.startsWith('```') || currentTrimmed.startsWith('~~~')) {
+        return null;
+    }
+
+    // 2. Mask closed inline code spans (`...` / ``...``) on the current line and
+    //    suppress triggers when the caret is inside a closed or unclosed code span.
+    const chars = line.split('');
+    let i = 0;
+    while (i < line.length) {
+        if (line[i] === '`' && (i === 0 || line[i - 1] !== '\\')) {
+            const tickStart = i;
+            while (i < line.length && line[i] === '`') i++;
+            const tickLen = i - tickStart;
+
+            let closeStart = -1;
+            let j = i;
+            while (j < line.length) {
+                if (line[j] === '`') {
+                    const runStart = j;
+                    while (j < line.length && line[j] === '`') j++;
+                    if (j - runStart === tickLen) {
+                        closeStart = runStart;
+                        break;
+                    }
+                } else {
+                    j++;
+                }
+            }
+
+            if (closeStart >= 0) {
+                const closeEnd = closeStart + tickLen;
+                if (col > tickStart && col < closeEnd) {
+                    return null;
+                }
+                for (let k = tickStart; k < closeEnd; k++) chars[k] = ' ';
+                i = closeEnd;
+                continue;
+            }
+            if (tickStart < col) {
+                return null;
+            }
+            continue;
+        }
+        i++;
+    }
+
+    const maskedBefore = chars.slice(0, col).join('');
+    const openCol = maskedBefore.lastIndexOf('[[');
+    if (openCol < 0) return null;
+
+    // Ignore embeds (`![[`), escaped brackets (`\[[`), and triple brackets (`[[[`)
+    if (openCol > 0 && (line[openCol - 1] === '!' || line[openCol - 1] === '\\' || line[openCol - 1] === '[')) {
+        return null;
+    }
+
+    const fragment = line.slice(openCol + 2, col);
+    if (
+        fragment.length > 80
+        || fragment.includes('[')
+        || fragment.includes(']')
+        || fragment.includes('|')
+        || fragment.includes('`')
+        || fragment.includes('\n')
+    ) {
+        return null;
+    }
+
+    return {
+        start: lineStart + openCol + 2,
+        end: cursorPos,
+        fragment,
+        query: fragment.trim(),
+    };
+}
+
 export function buildLinkIndex(vaultNotes) {
     const activeNotes = (vaultNotes || []).filter(n => n.deletedAt == null);
     const backlinksById = new Map();

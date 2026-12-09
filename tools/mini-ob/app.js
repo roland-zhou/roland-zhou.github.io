@@ -18,6 +18,7 @@ import { sha256Hex, uid } from './merge.js';
 import {
     renderMarkdown,
     buildLinkIndex,
+    findWikilinkTrigger,
     resolveWikilink,
     rewriteWikilinksOnRename,
     fuzzyScore,
@@ -34,6 +35,7 @@ import {
 } from './sync.js';
 
 const RELEASES = [
+    { version: '1.1.1', note: '修复行内代码与代码块内误触发双链补全弹窗，以及移动光标时弹出补全菜单吞掉上下方向键的问题' },
     { version: '1.1.0', note: '升级为 Obsidian 风格实时预览（Live Preview）inline 编辑与渲染，移除分栏模式，保留独立阅读模式' },
     { version: '1.0.3', note: '应用更名为 mini-ob，路径更新为 /tools/mini-ob/' },
     { version: '1.0.2', note: '将反向链接与出链面板移至右侧边栏，支持顶栏按钮与快捷键 (⇧⌘\\) 展开收起，移动端支持右侧抽屉呼出' },
@@ -974,9 +976,12 @@ function hideWikilinkMenu() {
     els.wikilinkMenu.hidden = true;
 }
 
-function checkWikilinkTrigger() {
+function checkWikilinkTrigger({ open = true } = {}) {
     if (!editor || els.workspace.getAttribute('data-mode') === 'preview') {
         hideWikilinkMenu();
+        return;
+    }
+    if (!open && (!wlState || els.wikilinkMenu.hidden)) {
         return;
     }
     const sel = editor.getSelection();
@@ -984,13 +989,10 @@ function checkWikilinkTrigger() {
     if (pos !== sel.end) { hideWikilinkMenu(); return; }
 
     const val = editor.getValue();
-    const before = val.slice(Math.max(0, pos - 80), pos);
-    const openIdx = before.lastIndexOf('[[');
-    if (openIdx < 0) { hideWikilinkMenu(); return; }
-    const fragment = before.slice(openIdx + 2);
-    if (fragment.includes(']]') || fragment.includes('\n')) { hideWikilinkMenu(); return; }
+    const trigger = findWikilinkTrigger(val, pos);
+    if (!trigger) { hideWikilinkMenu(); return; }
 
-    const query = fragment.split('|')[0].trim();
+    const query = trigger.query;
     const candidates = vaultNotes
         .map(n => ({ note: n, score: query ? fuzzyScore(query, notePathWithoutExt(n.path)) : 1 }))
         .filter(x => x.score > 0)
@@ -1015,8 +1017,8 @@ function checkWikilinkTrigger() {
     if (!candidates.length) { hideWikilinkMenu(); return; }
 
     wlState = {
-        start: pos - fragment.length,
-        end: pos,
+        start: trigger.start,
+        end: trigger.end,
         items: candidates,
         selected: 0,
     };
@@ -1052,13 +1054,29 @@ function applyWikilinkSelection(idx = wlState?.selected ?? 0) {
     const item = wlState.items[idx];
     if (!item) return;
     const val = editor.getValue();
-    const after = val.slice(wlState.end);
-    const closing = after.startsWith(']]') ? '' : ']]';
-    const nextCaret = wlState.start + item.insert.length + 2;
+    const lineAfter = val.slice(wlState.end).split('\n')[0];
+    let replaceEnd = wlState.end;
+    let closing = ']]';
+    let nextCaretOffset = 2;
+
+    const closeMatch = lineAfter.match(/^([^[\]|]*)\]\]/);
+    if (closeMatch) {
+        replaceEnd = wlState.end + closeMatch[1].length;
+        closing = '';
+        nextCaretOffset = 2;
+    } else {
+        const aliasMatch = lineAfter.match(/^([^[\]|]*)\|[^[\]]*\]\]/);
+        if (aliasMatch) {
+            replaceEnd = wlState.end + aliasMatch[1].length;
+            closing = '';
+            nextCaretOffset = 0;
+        }
+    }
+
+    const nextCaret = wlState.start + item.insert.length + nextCaretOffset;
     const start = wlState.start;
-    const end = wlState.end;
     hideWikilinkMenu();
-    editor.replaceRange(start, end, item.insert + closing, nextCaret);
+    editor.replaceRange(start, replaceEnd, item.insert + closing, nextCaret);
     editor.focus();
 }
 
@@ -1606,10 +1624,10 @@ function bindEvents() {
         hydrateImages: (el) => images.hydrateContainer(el),
         onChange: () => {
             scheduleEditorSave();
-            checkWikilinkTrigger();
+            checkWikilinkTrigger({ open: true });
         },
         onSelectionChange: () => {
-            checkWikilinkTrigger();
+            checkWikilinkTrigger({ open: false });
         },
         onWikilinkClick: (info) => { openWikilink(info); },
         onTagClick: (tag) => filterByTag(tag),
@@ -1624,19 +1642,19 @@ function bindEvents() {
         onKeyDown: (e) => {
             // Wikilink popup navigation
             if (wlState && !els.wikilinkMenu.hidden) {
-                if (e.key === 'ArrowDown') {
+                const noMod = !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    if (!noMod || wlState.items.length <= 1) {
+                        hideWikilinkMenu();
+                        return false;
+                    }
                     e.preventDefault();
-                    wlState.selected = (wlState.selected + 1) % wlState.items.length;
+                    const delta = e.key === 'ArrowDown' ? 1 : -1;
+                    wlState.selected = (wlState.selected + delta + wlState.items.length) % wlState.items.length;
                     renderWikilinkMenu();
                     return true;
                 }
-                if (e.key === 'ArrowUp') {
-                    e.preventDefault();
-                    wlState.selected = (wlState.selected - 1 + wlState.items.length) % wlState.items.length;
-                    renderWikilinkMenu();
-                    return true;
-                }
-                if (e.key === 'Enter' || e.key === 'Tab') {
+                if ((e.key === 'Enter' || e.key === 'Tab') && noMod) {
                     e.preventDefault();
                     applyWikilinkSelection();
                     return true;
