@@ -25,8 +25,8 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=1.0.3">
-    <script type="module" src="./app.js?v=1.0.3"></script>
+    <link rel="stylesheet" href="./style.css?v=1.1.0">
+    <script type="module" src="./app.js?v=1.1.0"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
@@ -70,10 +70,6 @@
         </symbol>
         <symbol id="i-edit" viewBox="0 0 24 24">
             <path d="M14.5 5.5l4 4M4.5 19.5l1-4.5L16 4.5a1.4 1.4 0 0 1 2 0l1.5 1.5a1.4 1.4 0 0 1 0 2L9 18.5z"/>
-        </symbol>
-        <symbol id="i-split" viewBox="0 0 24 24">
-            <rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/>
-            <path d="M12 4.5v15"/>
         </symbol>
         <symbol id="i-eye" viewBox="0 0 24 24">
             <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/>
@@ -193,11 +189,10 @@
                 </div>
 
                 <div class="topbar-right">
-                    <div class="mode-switch" id="mode-switch" role="group" aria-label="视图模式" hidden>
-                        <button type="button" class="mode-btn" data-mode="edit" title="编辑 (⌘E)"><svg><use href="#i-edit"/></svg><span>编辑</span></button>
-                        <button type="button" class="mode-btn mode-split-btn" data-mode="split" title="分栏预览"><svg><use href="#i-split"/></svg><span>分栏</span></button>
-                        <button type="button" class="mode-btn" data-mode="preview" title="阅读 (⌘E)"><svg><use href="#i-eye"/></svg><span>阅读</span></button>
-                    </div>
+                    <button type="button" class="read-toggle-btn" id="btn-toggle-read" title="切换到阅读模式 (⌘E)" aria-label="切换阅读模式" aria-pressed="false" hidden>
+                        <svg><use href="#i-eye"/></svg>
+                        <span>阅读</span>
+                    </button>
                     <button type="button" class="icon-btn" id="btn-insert-image" title="上传/插入图片" aria-label="插入图片" hidden>
                         <svg><use href="#i-image"/></svg>
                     </button>
@@ -241,8 +236,8 @@
                 </div>
             </section>
 
-            <!-- Workspace Editor + Preview -->
-            <main class="workspace" id="workspace" data-mode="split" hidden>
+            <!-- Workspace Live Preview Editor + Reading View -->
+            <main class="workspace" id="workspace" data-mode="live" hidden>
                 <div class="panes" id="panes">
                     <section class="pane editor-pane" id="editor-pane">
                         <div class="mobile-format-bar" id="mobile-format-bar" aria-label="快捷格式">
@@ -251,16 +246,11 @@
                             <button type="button" data-wrap="**">加粗</button>
                             <button type="button" data-ins="- [ ] ">待办</button>
                             <button type="button" data-ins="[[" data-trigger-link="1">[[双链]]</button>
-                            <button type="button" data-ins="`">代码</button>
+                            <button type="button" data-wrap="`">代码</button>
                             <button type="button" id="btn-bar-image">图片</button>
                         </div>
                         <div class="editor-wrap" id="editor-wrap">
-                            <textarea
-                                id="editor"
-                                class="editor"
-                                placeholder="开始写作… 支持 Markdown、[[双链]]，直接粘贴或拖入图片"
-                                spellcheck="false"
-                            ></textarea>
+                            <div id="live-editor" class="live-editor"></div>
                             <div class="drop-overlay" id="drop-overlay" hidden>松开以插入图片</div>
                             <div class="wikilink-menu" id="wikilink-menu" role="listbox" hidden></div>
                         </div>
@@ -444,7 +434,7 @@
                     <div class="shortcut-list">
                         <div class="shortcut-row"><span>快速打开 / 创建笔记</span><span><kbd>⌘/Ctrl</kbd> <kbd>K</kbd> 或 <kbd>O</kbd></span></div>
                         <div class="shortcut-row"><span>新建笔记</span><span><kbd>⌥/Alt</kbd> <kbd>N</kbd> 或 <kbd>⌘/Ctrl</kbd> <kbd>N</kbd></span></div>
-                        <div class="shortcut-row"><span>切换编辑 / 分栏 / 阅读</span><span><kbd>⌘/Ctrl</kbd> <kbd>E</kbd></span></div>
+                        <div class="shortcut-row"><span>切换实时编辑 / 阅读模式</span><span><kbd>⌘/Ctrl</kbd> <kbd>E</kbd></span></div>
                         <div class="shortcut-row"><span>立即保存并触发云同步</span><span><kbd>⌘/Ctrl</kbd> <kbd>S</kbd></span></div>
                         <div class="shortcut-row"><span>展开 / 收起左侧边栏</span><span><kbd>⌘/Ctrl</kbd> <kbd>\</kbd></span></div>
                         <div class="shortcut-row"><span>展开 / 收起右侧链接栏</span><span><kbd>⇧</kbd> <kbd>⌘/Ctrl</kbd> <kbd>\</kbd></span></div>

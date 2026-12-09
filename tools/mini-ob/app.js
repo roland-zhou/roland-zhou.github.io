@@ -24,6 +24,7 @@ import {
     toggleTaskAtLine,
     escapeHtml,
 } from './markdown.js';
+import { createLiveEditor } from './editor.js';
 import { createImageManager } from './images.js';
 import {
     createMiniObSync,
@@ -33,6 +34,7 @@ import {
 } from './sync.js';
 
 const RELEASES = [
+    { version: '1.1.0', note: '升级为 Obsidian 风格实时预览（Live Preview）inline 编辑与渲染，移除分栏模式，保留独立阅读模式' },
     { version: '1.0.3', note: '应用更名为 mini-ob，路径更新为 /tools/mini-ob/' },
     { version: '1.0.2', note: '将反向链接与出链面板移至右侧边栏，支持顶栏按钮与快捷键 (⇧⌘\\) 展开收起，移动端支持右侧抽屉呼出' },
     { version: '1.0.1', note: '优化外观主题设置（跟随系统 / 浅色 / 深色）与状态栏配色同步' },
@@ -46,7 +48,7 @@ const WELCOME_CONTENT = `# 欢迎使用 mini-ob
 
 ## 快捷操作
 - 按 \`⌘K\` 或 \`⌘O\`（Windows 为 \`Ctrl+K / O\`）快速打开或创建笔记，支持 \`文件夹/笔记名\`
-- 按 \`⌘E\` 切换 **编辑 / 分栏 / 阅读** 模式
+- 按 \`⌘E\` 切换 **实时编辑 / 阅读** 模式
 - 输入 \`[[\` 触发双链自动补全，点击不存在的 [[想法收件箱]] 会直接创建它
 - 直接 **粘贴截图**、**拖入图片** 或点击右上角图片图标上传图片（离线亦可先存本地）
 
@@ -84,6 +86,7 @@ let switcherSel = 0;
 let wlState = null; // { start, end, query, items, selected }
 
 let sync = null;
+let editor = null;
 const images = createImageManager({ db, getSync: () => sync });
 
 /* ---------- DOM Refs ---------- */
@@ -107,7 +110,7 @@ const els = {
     notePathBar: $('note-path-bar'),
     noteFolderCrumb: $('note-folder-crumb'),
     noteTitleInput: $('note-title-input'),
-    modeSwitch: $('mode-switch'),
+    btnToggleRead: $('btn-toggle-read'),
     btnInsertImage: $('btn-insert-image'),
     btnDeleteNote: $('btn-delete-note'),
     btnToggleLinks: $('btn-toggle-links'),
@@ -117,7 +120,7 @@ const els = {
     btnDismissConflict: $('btn-dismiss-conflict'),
     emptyState: $('empty-state'),
     workspace: $('workspace'),
-    editor: $('editor'),
+    liveEditorEl: $('live-editor'),
     editorWrap: $('editor-wrap'),
     dropOverlay: $('drop-overlay'),
     wikilinkMenu: $('wikilink-menu'),
@@ -231,14 +234,18 @@ function applyGlobalSettingsToDom() {
     }
     root.setAttribute('data-font-size', settings.fontSize || 'md');
 
-    const effectiveMode = isMobileLayout() && settings.viewMode === 'split'
-        ? 'edit'
-        : (settings.viewMode || 'split');
+    const effectiveMode = settings.viewMode === 'preview' ? 'preview' : 'live';
+    const isReading = effectiveMode === 'preview';
     els.workspace.setAttribute('data-mode', effectiveMode);
 
-    els.modeSwitch.querySelectorAll('.mode-btn').forEach(btn => {
-        btn.classList.toggle('is-active', btn.dataset.mode === effectiveMode);
-    });
+    if (els.btnToggleRead) {
+        els.btnToggleRead.classList.toggle('is-active', isReading);
+        els.btnToggleRead.setAttribute('aria-pressed', String(isReading));
+        els.btnToggleRead.title = isReading ? '返回实时编辑模式 (⌘E)' : '切换到阅读模式 (⌘E)';
+    }
+    if (els.btnInsertImage && getActiveNote()) {
+        els.btnInsertImage.hidden = isReading;
+    }
 
     if (!isMobileLayout()) {
         els.app.classList.toggle('sidebar-collapsed', !settings.sidebarOpen);
@@ -302,25 +309,20 @@ function toggleLinksPanel(force) {
 }
 
 function setViewMode(mode) {
-    const clean = isMobileLayout() && mode === 'split' ? 'preview' : mode;
+    const clean = mode === 'preview' ? 'preview' : 'live';
     saveSettingsPatch({ viewMode: clean });
-    if (clean === 'preview' || clean === 'split') {
+    hideWikilinkMenu();
+    if (clean === 'preview') {
         renderPreview();
-    }
-    if (clean === 'edit' || clean === 'split') {
-        els.editor.focus();
+    } else if (editor) {
+        editor.refreshRendered();
+        editor.focus();
     }
 }
 
 function cycleViewMode() {
     const cur = els.workspace.getAttribute('data-mode');
-    if (isMobileLayout()) {
-        setViewMode(cur === 'preview' ? 'edit' : 'preview');
-    } else {
-        const order = ['edit', 'split', 'preview'];
-        const next = order[(order.indexOf(cur) + 1) % order.length];
-        setViewMode(next);
-    }
+    setViewMode(cur === 'preview' ? 'live' : 'preview');
 }
 
 /* ---------- Data Loading & Vault Isolation ---------- */
@@ -437,7 +439,7 @@ function updateNavButtons() {
 async function selectNote(noteId, { recordHistory = true, focusEditor = false } = {}) {
     if (noteId === activeNoteId && getActiveNote()) {
         if (isMobileLayout()) closeMobileDrawers();
-        if (focusEditor) els.editor.focus();
+        if (focusEditor && els.workspace.getAttribute('data-mode') !== 'preview') editor?.focus();
         return;
     }
     await flushPendingSave();
@@ -453,7 +455,7 @@ async function selectNote(noteId, { recordHistory = true, focusEditor = false } 
     updateNavButtons();
     if (isMobileLayout()) closeMobileDrawers();
     if (focusEditor && els.workspace.getAttribute('data-mode') !== 'preview') {
-        els.editor.focus();
+        editor?.focus();
     }
 }
 
@@ -513,11 +515,10 @@ async function createNote(rawName = '', initialContent = null) {
 
     await selectNote(note.id, { recordHistory: true, focusEditor: true });
     if (els.workspace.getAttribute('data-mode') === 'preview') {
-        setViewMode(isMobileLayout() ? 'edit' : 'split');
+        setViewMode('live');
     }
     // Place cursor at end
-    els.editor.focus();
-    els.editor.selectionStart = els.editor.selectionEnd = content.length;
+    editor?.focus(true);
     return note;
 }
 
@@ -591,6 +592,7 @@ async function renameActiveNote(rawInput) {
 
     renderSidebarTree();
     renderTitleBar(note);
+    editor?.refreshRendered();
     renderPreview();
     renderLinksDock();
 
@@ -636,8 +638,8 @@ async function deleteActiveNote() {
 
 async function persistEditorContentNow() {
     const note = getActiveNote();
-    if (!note) return;
-    const nextContent = els.editor.value;
+    if (!note || !editor) return;
+    const nextContent = editor.getValue();
     if (nextContent === note.content) return;
 
     note.content = nextContent;
@@ -662,13 +664,13 @@ async function flushPendingSave() {
 
 function scheduleEditorSave() {
     const note = getActiveNote();
-    if (!note) return;
+    if (!note || !editor) return;
 
-    // Immediate preview & stat refresh
-    if (els.workspace.getAttribute('data-mode') !== 'edit') {
-        renderPreview(els.editor.value);
+    const currentText = editor.getValue();
+    if (els.workspace.getAttribute('data-mode') === 'preview') {
+        renderPreview(currentText);
     }
-    updateNoteMetaStat(els.editor.value);
+    updateNoteMetaStat(currentText);
 
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -709,11 +711,12 @@ function renderConflictBanner() {
 function renderActiveNote({ preserveEditorIfUnchanged = false } = {}) {
     const note = getActiveNote();
     const hasNote = Boolean(note);
+    const isReading = settings.viewMode === 'preview';
 
     els.emptyState.hidden = hasNote;
     els.workspace.hidden = !hasNote;
-    els.modeSwitch.hidden = !hasNote;
-    els.btnInsertImage.hidden = !hasNote;
+    els.btnToggleRead.hidden = !hasNote;
+    els.btnInsertImage.hidden = !hasNote || isReading;
     els.btnDeleteNote.hidden = !hasNote;
     els.btnToggleLinks.hidden = !hasNote;
     els.linksDock.hidden = !hasNote;
@@ -728,20 +731,19 @@ function renderActiveNote({ preserveEditorIfUnchanged = false } = {}) {
     renderTitleBar(note);
     renderConflictBanner();
 
-    if (!preserveEditorIfUnchanged || els.editor.value !== note.content) {
-        const isFocused = document.activeElement === els.editor;
-        const selStart = els.editor.selectionStart;
-        const selEnd = els.editor.selectionEnd;
-        els.editor.value = note.content;
-        if (isFocused) {
-            const len = note.content.length;
-            els.editor.selectionStart = Math.min(selStart, len);
-            els.editor.selectionEnd = Math.min(selEnd, len);
-        }
+    if (editor && (!preserveEditorIfUnchanged || editor.getValue() !== note.content)) {
+        editor.setValue(note.content, {
+            preserveSelection: preserveEditorIfUnchanged,
+            resetHistory: !preserveEditorIfUnchanged,
+        });
+    } else if (editor) {
+        editor.refreshRendered();
     }
 
     updateNoteMetaStat(note.content);
-    renderPreview(note.content);
+    if (isReading) {
+        renderPreview(note.content);
+    }
     renderLinksDock();
 }
 
@@ -973,11 +975,16 @@ function hideWikilinkMenu() {
 }
 
 function checkWikilinkTrigger() {
-    const ta = els.editor;
-    const pos = ta.selectionStart;
-    if (pos !== ta.selectionEnd) { hideWikilinkMenu(); return; }
+    if (!editor || els.workspace.getAttribute('data-mode') === 'preview') {
+        hideWikilinkMenu();
+        return;
+    }
+    const sel = editor.getSelection();
+    const pos = sel.start;
+    if (pos !== sel.end) { hideWikilinkMenu(); return; }
 
-    const before = ta.value.slice(Math.max(0, pos - 80), pos);
+    const val = editor.getValue();
+    const before = val.slice(Math.max(0, pos - 80), pos);
     const openIdx = before.lastIndexOf('[[');
     if (openIdx < 0) { hideWikilinkMenu(); return; }
     const fragment = before.slice(openIdx + 2);
@@ -1016,6 +1023,18 @@ function checkWikilinkTrigger() {
     renderWikilinkMenu();
 }
 
+function positionWikilinkMenu() {
+    const caretRect = editor?.getCaretClientRect?.();
+    const wrapRect = els.editorWrap.getBoundingClientRect();
+    if (!caretRect || !wrapRect || (!caretRect.top && !caretRect.left)) return;
+
+    const menuW = Math.min(320, Math.max(200, wrapRect.width - 24));
+    const left = Math.max(12, Math.min(wrapRect.width - menuW - 12, caretRect.left - wrapRect.left));
+    const top = Math.max(12, caretRect.bottom - wrapRect.top + els.editorWrap.scrollTop + 6);
+    els.wikilinkMenu.style.left = `${Math.round(left)}px`;
+    els.wikilinkMenu.style.top = `${Math.round(top)}px`;
+}
+
 function renderWikilinkMenu() {
     if (!wlState) return;
     els.wikilinkMenu.innerHTML = wlState.items.map((item, idx) => `
@@ -1025,55 +1044,37 @@ function renderWikilinkMenu() {
         </button>
     `).join('');
     els.wikilinkMenu.hidden = false;
+    positionWikilinkMenu();
 }
 
 function applyWikilinkSelection(idx = wlState?.selected ?? 0) {
-    if (!wlState) return;
+    if (!wlState || !editor) return;
     const item = wlState.items[idx];
     if (!item) return;
-    const ta = els.editor;
-    const val = ta.value;
+    const val = editor.getValue();
     const after = val.slice(wlState.end);
     const closing = after.startsWith(']]') ? '' : ']]';
-    const nextVal = val.slice(0, wlState.start) + item.insert + closing + after;
     const nextCaret = wlState.start + item.insert.length + 2;
-    ta.value = nextVal;
-    ta.selectionStart = ta.selectionEnd = nextCaret;
+    const start = wlState.start;
+    const end = wlState.end;
     hideWikilinkMenu();
-    scheduleEditorSave();
-    ta.focus();
+    editor.replaceRange(start, end, item.insert + closing, nextCaret);
+    editor.focus();
 }
 
 /* ---------- Editor Helpers & Image Upload ---------- */
 
 function insertAtCursor(text, selectOffset = 0) {
-    const ta = els.editor;
-    const start = ta.selectionStart;
-    const end = ta.selectionEnd;
-    const val = ta.value;
-    ta.value = val.slice(0, start) + text + val.slice(end);
-    const caret = start + text.length + selectOffset;
-    ta.selectionStart = ta.selectionEnd = Math.max(0, caret);
-    scheduleEditorSave();
-    ta.focus();
+    editor?.insertText(text, selectOffset);
 }
 
 function wrapSelection(wrapper) {
-    const ta = els.editor;
-    const start = ta.selectionStart;
-    const end = ta.selectionEnd;
-    const selected = ta.value.slice(start, end) || '文本';
-    const replacement = `${wrapper}${selected}${wrapper}`;
-    ta.value = ta.value.slice(0, start) + replacement + ta.value.slice(end);
-    ta.selectionStart = start + wrapper.length;
-    ta.selectionEnd = start + wrapper.length + selected.length;
-    scheduleEditorSave();
-    ta.focus();
+    editor?.wrapSelection(wrapper);
 }
 
 async function handleImageFiles(fileList) {
     const note = getActiveNote();
-    if (!note) {
+    if (!note || !editor) {
         showToast('请先打开或创建一篇笔记', 'warn');
         return;
     }
@@ -1091,10 +1092,15 @@ async function handleImageFiles(fileList) {
     }
 
     if (snippets.length) {
-        const block = `${els.editor.selectionStart > 0 && els.editor.value[els.editor.selectionStart - 1] !== '\n' ? '\n' : ''}${snippets.join('\n')}\n`;
-        insertAtCursor(block);
+        if (els.workspace.getAttribute('data-mode') === 'preview') {
+            setViewMode('live');
+        }
+        const sel = editor.getSelection();
+        const val = editor.getValue();
+        const needLeadingNewline = sel.start > 0 && val[sel.start - 1] !== '\n';
+        const block = `${needLeadingNewline ? '\n' : ''}${snippets.join('\n')}\n`;
+        editor.insertText(block);
         await persistEditorContentNow();
-        renderPreview();
         showToast(`已插入 ${snippets.length} 张图片（已存本地${sync?.isConfigured() ? '，将自动同步' : ''}）`);
     }
 }
@@ -1524,7 +1530,9 @@ function bindEvents() {
         if (e.key === 'Enter') {
             e.preventDefault();
             els.noteTitleInput.blur();
-            els.editor.focus();
+            if (els.workspace.getAttribute('data-mode') !== 'preview') {
+                editor?.focus();
+            }
         } else if (e.key === 'Escape') {
             renderTitleBar(getActiveNote());
             els.noteTitleInput.blur();
@@ -1534,11 +1542,8 @@ function bindEvents() {
         renameActiveNote(els.noteTitleInput.value);
     });
 
-    // Mode switcher
-    els.modeSwitch.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-mode]');
-        if (btn) setViewMode(btn.dataset.mode);
-    });
+    // Reading mode toggle
+    els.btnToggleRead.addEventListener('click', () => cycleViewMode());
 
     // Image & delete buttons
     els.btnInsertImage.addEventListener('click', () => els.imageFileInput.click());
@@ -1549,8 +1554,12 @@ function bindEvents() {
     });
     els.btnDeleteNote.addEventListener('click', () => deleteActiveNote());
 
-    // Mobile format bar
-    $('mobile-format-bar').addEventListener('click', (e) => {
+    // Mobile format bar (preventDefault on mousedown keeps editor caret intact)
+    const mobileBar = $('mobile-format-bar');
+    mobileBar.addEventListener('mousedown', (e) => {
+        if (e.target.closest('button')) e.preventDefault();
+    });
+    mobileBar.addEventListener('click', (e) => {
         const btn = e.target.closest('button');
         if (!btn) return;
         if (btn.dataset.wrap) {
@@ -1571,130 +1580,82 @@ function bindEvents() {
         renderConflictBanner();
     });
 
-    // Editor input, smart lists, [[ autocomplete, paste & drag-drop images
-    els.editor.addEventListener('input', () => {
-        scheduleEditorSave();
-        checkWikilinkTrigger();
+    // Obsidian-style Live Preview Editor
+    const openWikilink = async ({ target, noteId }) => {
+        if (noteId && vaultNotes.some(n => n.id === noteId)) {
+            await selectNote(noteId, { recordHistory: true });
+        } else {
+            await openOrCreateByTarget(target);
+        }
+    };
+
+    const filterByTag = (tag) => {
+        const q = `#${tag}`;
+        filterQuery = q;
+        els.sidebarFilter.value = q;
+        els.btnFilterClear.hidden = false;
+        if (isMobileLayout()) toggleSidebar(true);
+        else if (!settings.sidebarOpen) toggleSidebar(true);
+        renderSidebarTree();
+    };
+
+    editor = createLiveEditor({
+        container: els.liveEditorEl,
+        getVaultNotes: () => vaultNotes,
+        getCachedImageUrl: (id) => images.getCachedUrl(id),
+        hydrateImages: (el) => images.hydrateContainer(el),
+        onChange: () => {
+            scheduleEditorSave();
+            checkWikilinkTrigger();
+        },
+        onSelectionChange: () => {
+            checkWikilinkTrigger();
+        },
+        onWikilinkClick: (info) => { openWikilink(info); },
+        onTagClick: (tag) => filterByTag(tag),
+        onImageClick: (src) => {
+            els.lightboxImg.src = src;
+            els.lightbox.hidden = false;
+        },
+        onCopyCode: (code) => {
+            navigator.clipboard?.writeText(code).then(() => showToast('已复制代码')).catch(() => {});
+        },
+        onImagePaste: (files) => handleImageFiles(files),
+        onKeyDown: (e) => {
+            // Wikilink popup navigation
+            if (wlState && !els.wikilinkMenu.hidden) {
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    wlState.selected = (wlState.selected + 1) % wlState.items.length;
+                    renderWikilinkMenu();
+                    return true;
+                }
+                if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    wlState.selected = (wlState.selected - 1 + wlState.items.length) % wlState.items.length;
+                    renderWikilinkMenu();
+                    return true;
+                }
+                if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault();
+                    applyWikilinkSelection();
+                    return true;
+                }
+                if (e.key === 'Escape') {
+                    e.preventDefault();
+                    hideWikilinkMenu();
+                    return true;
+                }
+            }
+            return false;
+        },
     });
 
-    els.editor.addEventListener('click', () => checkWikilinkTrigger());
-    els.editor.addEventListener('blur', () => {
+    els.liveEditorEl.addEventListener('blur', () => {
         setTimeout(() => {
             if (document.activeElement && els.wikilinkMenu.contains(document.activeElement)) return;
             hideWikilinkMenu();
         }, 140);
-    });
-
-    els.editor.addEventListener('keydown', (e) => {
-        // Wikilink popup navigation
-        if (wlState && !els.wikilinkMenu.hidden) {
-            if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                wlState.selected = (wlState.selected + 1) % wlState.items.length;
-                renderWikilinkMenu();
-                return;
-            }
-            if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                wlState.selected = (wlState.selected - 1 + wlState.items.length) % wlState.items.length;
-                renderWikilinkMenu();
-                return;
-            }
-            if (e.key === 'Enter' || e.key === 'Tab') {
-                e.preventDefault();
-                applyWikilinkSelection();
-                return;
-            }
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                hideWikilinkMenu();
-                return;
-            }
-        }
-
-        // Editor formatting shortcuts
-        const mod = e.metaKey || e.ctrlKey;
-        if (mod && !e.shiftKey && !e.altKey) {
-            if (e.key.toLowerCase() === 'b') {
-                e.preventDefault();
-                wrapSelection('**');
-                return;
-            }
-            if (e.key.toLowerCase() === 'i') {
-                e.preventDefault();
-                wrapSelection('*');
-                return;
-            }
-        }
-
-        // Tab indent / Shift+Tab outdent
-        if (e.key === 'Tab') {
-            e.preventDefault();
-            const ta = els.editor;
-            const start = ta.selectionStart;
-            const end = ta.selectionEnd;
-            const lineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
-            if (e.shiftKey) {
-                const linePrefix = ta.value.slice(lineStart, lineStart + 2);
-                const removeLen = linePrefix.startsWith('\t') ? 1 : (linePrefix === '  ' ? 2 : (linePrefix.startsWith(' ') ? 1 : 0));
-                if (removeLen > 0) {
-                    ta.value = ta.value.slice(0, lineStart) + ta.value.slice(lineStart + removeLen);
-                    ta.selectionStart = Math.max(lineStart, start - removeLen);
-                    ta.selectionEnd = Math.max(lineStart, end - removeLen);
-                    scheduleEditorSave();
-                }
-            } else {
-                ta.value = ta.value.slice(0, start) + '  ' + ta.value.slice(end);
-                ta.selectionStart = ta.selectionEnd = start + 2;
-                scheduleEditorSave();
-            }
-            return;
-        }
-
-        // Smart Enter list continuation
-        if (e.key === 'Enter' && !e.isComposing && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
-            const ta = els.editor;
-            if (ta.selectionStart !== ta.selectionEnd) return;
-            const pos = ta.selectionStart;
-            const lineStart = ta.value.lastIndexOf('\n', pos - 1) + 1;
-            const lineText = ta.value.slice(lineStart, pos);
-
-            const taskM = lineText.match(/^([ \t]*)([-*+])[ \t]+\[[ xX]\][ \t]+(.*)$/);
-            if (taskM) {
-                e.preventDefault();
-                if (!taskM[3].trim()) {
-                    ta.value = ta.value.slice(0, lineStart) + ta.value.slice(pos);
-                    ta.selectionStart = ta.selectionEnd = lineStart;
-                } else {
-                    insertAtCursor(`\n${taskM[1]}${taskM[2]} [ ] `);
-                }
-                scheduleEditorSave();
-                return;
-            }
-            const bulletM = lineText.match(/^([ \t]*)([-*+])[ \t]+(.*)$/);
-            if (bulletM) {
-                e.preventDefault();
-                if (!bulletM[3].trim()) {
-                    ta.value = ta.value.slice(0, lineStart) + ta.value.slice(pos);
-                    ta.selectionStart = ta.selectionEnd = lineStart;
-                } else {
-                    insertAtCursor(`\n${bulletM[1]}${bulletM[2]} `);
-                }
-                scheduleEditorSave();
-                return;
-            }
-            const ordM = lineText.match(/^([ \t]*)(\d+)([.)])[ \t]+(.*)$/);
-            if (ordM) {
-                e.preventDefault();
-                if (!ordM[4].trim()) {
-                    ta.value = ta.value.slice(0, lineStart) + ta.value.slice(pos);
-                    ta.selectionStart = ta.selectionEnd = lineStart;
-                } else {
-                    insertAtCursor(`\n${ordM[1]}${Number(ordM[2]) + 1}${ordM[3]} `);
-                }
-                scheduleEditorSave();
-            }
-        }
     });
 
     els.wikilinkMenu.addEventListener('mousedown', (e) => {
@@ -1702,23 +1663,6 @@ function bindEvents() {
         if (opt) {
             e.preventDefault();
             applyWikilinkSelection(Number(opt.dataset.wlIdx));
-        }
-    });
-
-    // Paste image into editor
-    els.editor.addEventListener('paste', (e) => {
-        const items = e.clipboardData?.items;
-        if (!items) return;
-        const imgFiles = [];
-        for (const it of items) {
-            if (it.kind === 'file' && it.type.startsWith('image/')) {
-                const f = it.getAsFile();
-                if (f) imgFiles.push(f);
-            }
-        }
-        if (imgFiles.length) {
-            e.preventDefault();
-            handleImageFiles(imgFiles);
         }
     });
 
@@ -1752,17 +1696,12 @@ function bindEvents() {
         }
     });
 
-    // Preview interactions: wikilinks, task checkboxes, tags, code copy, image lightbox
+    // Reading View interactions: wikilinks, task checkboxes, tags, code copy, image lightbox
     els.previewBody.addEventListener('click', async (e) => {
         const wl = e.target.closest('.wikilink');
         if (wl) {
             e.preventDefault();
-            const targetId = wl.dataset.noteId;
-            if (targetId && vaultNotes.some(n => n.id === targetId)) {
-                await selectNote(targetId, { recordHistory: true });
-            } else {
-                await openOrCreateByTarget(wl.dataset.wikilink);
-            }
+            await openWikilink({ target: wl.dataset.wikilink, noteId: wl.dataset.noteId || '' });
             return;
         }
 
@@ -1770,9 +1709,9 @@ function bindEvents() {
         if (cb) {
             const lineIdx = Number(cb.dataset.taskLine);
             const note = getActiveNote();
-            if (note && Number.isInteger(lineIdx)) {
-                const updated = toggleTaskAtLine(els.editor.value, lineIdx);
-                els.editor.value = updated;
+            if (note && Number.isInteger(lineIdx) && editor) {
+                const updated = toggleTaskAtLine(editor.getValue(), lineIdx);
+                editor.setValue(updated, { preserveSelection: false, resetHistory: false });
                 await persistEditorContentNow();
                 renderPreview(updated);
             }
@@ -1781,13 +1720,7 @@ function bindEvents() {
 
         const tag = e.target.closest('.md-tag');
         if (tag) {
-            const q = `#${tag.dataset.tag}`;
-            filterQuery = q;
-            els.sidebarFilter.value = q;
-            els.btnFilterClear.hidden = false;
-            if (isMobileLayout()) toggleSidebar(true);
-            else if (!settings.sidebarOpen) toggleSidebar(true);
-            renderSidebarTree();
+            filterByTag(tag.dataset.tag);
             return;
         }
 
@@ -1933,6 +1866,7 @@ function bindEvents() {
                 token: els.syncToken.value,
             });
             images.clearFailedCache();
+            editor?.refreshRendered();
             renderPreview();
             await refreshSettingsModal();
         } catch (err) {
@@ -2025,7 +1959,7 @@ function bindEvents() {
             return;
         }
 
-        // Toggle Edit/Split/Preview: Cmd/Ctrl + E
+        // Toggle Live Edit / Reading Mode: Cmd/Ctrl + E
         if (mod && !e.shiftKey && !e.altKey && key === 'e') {
             e.preventDefault();
             if (getActiveNote()) cycleViewMode();

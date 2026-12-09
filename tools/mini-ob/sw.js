@@ -1,13 +1,14 @@
 // mini-ob service worker: offline app-shell caching (follows aiwenji / MyMind / MyList).
 
 const CACHE_PREFIX = 'mini-ob-shell-';
-const CACHE_NAME = `${CACHE_PREFIX}3`;
+const CACHE_NAME = `${CACHE_PREFIX}4`;
 const HOME = self.registration.scope;
 const INDEX = new URL('./index.html', HOME).href;
 
 const ASSET_PATHS = [
     './style.css',
     './app.js',
+    './editor.js',
     './db.js',
     './merge.js',
     './sync.js',

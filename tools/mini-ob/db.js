@@ -14,7 +14,7 @@ export const VERSION_KEY = 'mini_ob.version';
 export const DEFAULT_SETTINGS = {
     theme: 'auto',          // 'auto' | 'light' | 'dark'
     fontSize: 'md',         // 'sm' | 'md' | 'lg'
-    viewMode: 'split',      // 'edit' | 'split' | 'preview'
+    viewMode: 'live',       // 'live' | 'preview'
     compressImages: true,   // auto-compress large images before saving/uploading
     showBacklinks: true,    // show backlinks panel
     sidebarOpen: true,      // desktop sidebar state
@@ -100,9 +100,11 @@ export function readSettings() {
         const raw = localStorage.getItem(SETTINGS_KEY);
         if (!raw) return { ...DEFAULT_SETTINGS, activeNoteByVault: {}, collapsedFolders: {} };
         const parsed = JSON.parse(raw);
+        const normalizedMode = parsed?.viewMode === 'preview' ? 'preview' : 'live';
         return {
             ...DEFAULT_SETTINGS,
             ...parsed,
+            viewMode: normalizedMode,
             activeNoteByVault: { ...(parsed?.activeNoteByVault || {}) },
             collapsedFolders: { ...(parsed?.collapsedFolders || {}) },
         };
