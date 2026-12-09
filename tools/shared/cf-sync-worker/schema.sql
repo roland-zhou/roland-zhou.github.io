@@ -32,3 +32,45 @@ CREATE TABLE IF NOT EXISTS reminder_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_reminder_logs_sent_at ON reminder_logs(sent_at);
+
+-- mini_ob incremental sync tables (D1 + optional R2 bucket OB_IMAGES)
+CREATE TABLE IF NOT EXISTS ob_meta (
+    key   TEXT PRIMARY KEY,
+    value INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS ob_vaults (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    seq        INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_ob_vaults_seq ON ob_vaults(seq);
+
+CREATE TABLE IF NOT EXISTS ob_notes (
+    id           TEXT PRIMARY KEY,
+    vault_id     TEXT NOT NULL,
+    path         TEXT NOT NULL,
+    content      TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    version      INTEGER NOT NULL DEFAULT 1,
+    seq          INTEGER NOT NULL DEFAULT 0,
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL,
+    deleted_at   INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_ob_notes_seq ON ob_notes(seq);
+CREATE INDEX IF NOT EXISTS idx_ob_notes_vault ON ob_notes(vault_id);
+
+-- Fallback content-addressed image storage when R2 bucket OB_IMAGES is not bound
+CREATE TABLE IF NOT EXISTS ob_images (
+    id         TEXT PRIMARY KEY,
+    mime       TEXT NOT NULL,
+    size       INTEGER NOT NULL,
+    data       TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);

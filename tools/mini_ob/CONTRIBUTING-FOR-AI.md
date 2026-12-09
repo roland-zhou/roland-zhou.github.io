@@ -1,0 +1,12 @@
+# mini_ob Development & Release Guide
+
+## Release Versioning & Cache Busting
+
+1. Prepend a new entry to `RELEASES` at the top of `tools/mini_ob/app.js` for user-facing changes.
+2. Bump the `?v=X.Y.Z` query string on `./style.css?v=...` and `./app.js?v=...` in `tools/mini_ob/index.html` to match `APP_VERSION`.
+3. If you add new static asset files, add them to `ASSET_PATHS` in `tools/mini_ob/sw.js`.
+
+## Storage & Sync Architecture
+
+- **Local**: IndexedDB (`mini_ob_db`) stores vaults, notes (with `baseContent`/`basePath`/`remoteVersion` for 3-way merge), and content-addressed SHA-256 image Blobs. Single global settings live in `localStorage` under `mini_ob.settings.v1`, while Cloudflare credentials reuse `roland.sync.cf.v1`.
+- **Cloudflare**: Reuses `tools/shared/cf-sync-worker/` (`/api/ob/*`): D1 tables (`ob_meta`, `ob_vaults`, `ob_notes`) for incremental delta sync by monotonic `server_seq` + per-note optimistic locking (`version`), and R2 bucket `OB_IMAGES` (with automatic D1 `ob_images` fallback) for immutable SHA-256 images.

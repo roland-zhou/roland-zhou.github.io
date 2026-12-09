@@ -18,6 +18,7 @@
 
 import { sendMyListReminders } from './mylist-reminders.js';
 import { loadVapid, syncKey, validPushEndpoint, validSubscriptionKeys } from './web-push.js';
+import { OB_INIT_STATEMENTS, handleMiniObRequest } from './mini-ob.js';
 
 const APP_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const PUSH_CLIENT_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -47,6 +48,7 @@ const INIT_STATEMENTS = [
         sent_at      INTEGER NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_reminder_logs_sent_at ON reminder_logs(sent_at)`,
+    ...OB_INIT_STATEMENTS,
 ];
 
 const schemaReadyByDb = new WeakMap();
@@ -80,7 +82,7 @@ function buildCorsHeaders(request, env) {
     const origin = resolveCorsOrigin(request, env);
     const headers = {
         'Access-Control-Allow-Origin': origin,
-        'Access-Control-Allow-Methods': 'GET, PUT, DELETE, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, HEAD, OPTIONS',
         'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-None-Match, If-Match',
         'Access-Control-Expose-Headers': 'ETag',
         'Access-Control-Max-Age': '86400',
@@ -178,6 +180,10 @@ async function handleHealth(request, env) {
         ok: true,
         service: 'cf-d1-sync',
         apps,
+        miniOb: {
+            supported: true,
+            imageStorage: env?.OB_IMAGES ? 'r2' : 'd1',
+        },
         serverTime: Date.now(),
     });
 }
@@ -402,6 +408,11 @@ export default {
                     return jsonResponse(request, env, { ok: false, message: '无效的客户端 ID' }, 400);
                 }
                 return await handlePushClient(request, env, clientId);
+            }
+
+            if (path.startsWith('/api/ob/')) {
+                await ensureSchema(env.DB);
+                return await handleMiniObRequest(request, env, url, path, { corsResponse, jsonResponse });
             }
 
             const syncMatch = path.match(/^\/api\/sync\/([^/]+)$/);

@@ -1,0 +1,280 @@
+/**
+ * Local storage layer for mini_ob:
+ *   - IndexedDB (`mini_ob_db`): vaults, notes (with 3-way sync base snapshots & tombstones),
+ *     content-addressed binary image Blobs, and sync metadata/cursors.
+ *   - localStorage (`mini_ob.settings.v1`): single global settings object shared across all vaults.
+ *     (Cloudflare sync credentials are stored in the shared `roland.sync.cf.v1` key.)
+ */
+
+const DB_NAME = 'mini_ob_db';
+const DB_VERSION = 1;
+export const SETTINGS_KEY = 'mini_ob.settings.v1';
+export const VERSION_KEY = 'mini_ob.version';
+
+export const DEFAULT_SETTINGS = {
+    theme: 'auto',          // 'auto' | 'light' | 'dark'
+    fontSize: 'md',         // 'sm' | 'md' | 'lg'
+    viewMode: 'split',      // 'edit' | 'split' | 'preview'
+    compressImages: true,   // auto-compress large images before saving/uploading
+    showBacklinks: true,    // show backlinks panel
+    sidebarOpen: true,      // desktop sidebar state
+    activeVaultId: '',
+    activeNoteByVault: {},  // { [vaultId]: noteId }
+    collapsedFolders: {},   // { [vaultId + '/' + folder]: true }
+};
+
+/* ---------- Path Helpers ---------- */
+
+export function normalizeNotePath(raw) {
+    let s = String(raw || '')
+        .replace(/\\/g, '/')
+        .replace(/[\x00-\x1f\x7f]/g, '')
+        .trim();
+    const parts = s
+        .split('/')
+        .map(p => p.trim().replace(/[<>:"|?*]/g, ''))
+        .filter(p => p && p !== '.' && p !== '..');
+    if (parts.length === 0) return '未命名笔记.md';
+    let last = parts[parts.length - 1];
+    if (!/\.md$/i.test(last)) last = `${last}.md`;
+    parts[parts.length - 1] = last;
+    return parts.join('/');
+}
+
+export function notePathWithoutExt(path) {
+    return String(path || '').replace(/\.md$/i, '');
+}
+
+export function noteDisplayName(path) {
+    const clean = notePathWithoutExt(path);
+    const idx = clean.lastIndexOf('/');
+    return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+export function noteFolder(path) {
+    const clean = String(path || '');
+    const idx = clean.lastIndexOf('/');
+    return idx >= 0 ? clean.slice(0, idx) : '';
+}
+
+export function buildFolderTree(notes) {
+    const root = { name: '', path: '', folders: new Map(), notes: [] };
+    for (const note of notes) {
+        if (note.deletedAt != null) continue;
+        const folderPath = noteFolder(note.path);
+        if (!folderPath) {
+            root.notes.push(note);
+            continue;
+        }
+        const segments = folderPath.split('/');
+        let node = root;
+        let acc = '';
+        for (const seg of segments) {
+            acc = acc ? `${acc}/${seg}` : seg;
+            if (!node.folders.has(seg)) {
+                node.folders.set(seg, { name: seg, path: acc, folders: new Map(), notes: [] });
+            }
+            node = node.folders.get(seg);
+        }
+        node.notes.push(note);
+    }
+
+    const sortTree = (node) => {
+        const sortedFolders = [...node.folders.values()].sort((a, b) =>
+            a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' })
+        );
+        sortedFolders.forEach(sortTree);
+        node.sortedFolders = sortedFolders;
+        node.notes.sort((a, b) =>
+            noteDisplayName(a.path).localeCompare(noteDisplayName(b.path), 'zh-CN', { numeric: true, sensitivity: 'base' })
+        );
+        return node;
+    };
+    return sortTree(root);
+}
+
+/* ---------- Single Global Settings (localStorage) ---------- */
+
+export function readSettings() {
+    try {
+        const raw = localStorage.getItem(SETTINGS_KEY);
+        if (!raw) return { ...DEFAULT_SETTINGS, activeNoteByVault: {}, collapsedFolders: {} };
+        const parsed = JSON.parse(raw);
+        return {
+            ...DEFAULT_SETTINGS,
+            ...parsed,
+            activeNoteByVault: { ...(parsed?.activeNoteByVault || {}) },
+            collapsedFolders: { ...(parsed?.collapsedFolders || {}) },
+        };
+    } catch {
+        return { ...DEFAULT_SETTINGS, activeNoteByVault: {}, collapsedFolders: {} };
+    }
+}
+
+export function writeSettings(settings) {
+    try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch { /* ignore quota/private mode */ }
+}
+
+/* ---------- IndexedDB Wrapper ---------- */
+
+function reqToPromise(req) {
+    return new Promise((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('IndexedDB request failed'));
+    });
+}
+
+function txDone(tx) {
+    return new Promise((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+    });
+}
+
+export function openObDb() {
+    let dbPromise = null;
+
+    function getDb() {
+        if (!dbPromise) {
+            dbPromise = new Promise((resolve, reject) => {
+                const req = indexedDB.open(DB_NAME, DB_VERSION);
+                req.onupgradeneeded = () => {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains('vaults')) {
+                        db.createObjectStore('vaults', { keyPath: 'id' });
+                    }
+                    if (!db.objectStoreNames.contains('notes')) {
+                        const store = db.createObjectStore('notes', { keyPath: 'id' });
+                        store.createIndex('by_vault', 'vaultId', { unique: false });
+                    }
+                    if (!db.objectStoreNames.contains('images')) {
+                        db.createObjectStore('images', { keyPath: 'id' });
+                    }
+                    if (!db.objectStoreNames.contains('meta')) {
+                        db.createObjectStore('meta', { keyPath: 'key' });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => {
+                    dbPromise = null;
+                    reject(req.error || new Error('无法打开本地 IndexedDB 数据库'));
+                };
+            });
+        }
+        return dbPromise;
+    }
+
+    async function withStore(storeName, mode, fn) {
+        const db = await getDb();
+        const tx = db.transaction(storeName, mode);
+        const store = tx.objectStore(storeName);
+        const result = await fn(store, tx);
+        if (mode !== 'readonly') await txDone(tx);
+        return result;
+    }
+
+    return {
+        // Vaults
+        async getAllVaults() {
+            return withStore('vaults', 'readonly', s => reqToPromise(s.getAll()));
+        },
+        async getVault(id) {
+            return withStore('vaults', 'readonly', s => reqToPromise(s.get(id)));
+        },
+        async putVault(vault) {
+            return withStore('vaults', 'readwrite', s => { s.put(vault); });
+        },
+        async putVaults(vaults) {
+            if (!vaults.length) return;
+            return withStore('vaults', 'readwrite', s => {
+                for (const v of vaults) s.put(v);
+            });
+        },
+
+        // Notes
+        async getAllNotes() {
+            return withStore('notes', 'readonly', s => reqToPromise(s.getAll()));
+        },
+        async getNotesByVault(vaultId) {
+            return withStore('notes', 'readonly', s => reqToPromise(s.index('by_vault').getAll(vaultId)));
+        },
+        async getNote(id) {
+            return withStore('notes', 'readonly', s => reqToPromise(s.get(id)));
+        },
+        async putNote(note) {
+            return withStore('notes', 'readwrite', s => { s.put(note); });
+        },
+        async putNotes(notes) {
+            if (!notes.length) return;
+            return withStore('notes', 'readwrite', s => {
+                for (const n of notes) s.put(n);
+            });
+        },
+
+        // Images (content-addressed by SHA-256)
+        async getImage(id) {
+            return withStore('images', 'readonly', s => reqToPromise(s.get(id)));
+        },
+        async putImage(record) {
+            return withStore('images', 'readwrite', s => { s.put(record); });
+        },
+        async getAllImages() {
+            return withStore('images', 'readonly', s => reqToPromise(s.getAll()));
+        },
+        async getPendingImages() {
+            const all = await this.getAllImages();
+            return all.filter(img => !img.uploaded && img.blob);
+        },
+        async markImageUploaded(id) {
+            const db = await getDb();
+            const tx = db.transaction('images', 'readwrite');
+            const store = tx.objectStore('images');
+            const existing = await reqToPromise(store.get(id));
+            if (existing) {
+                existing.uploaded = true;
+                store.put(existing);
+            }
+            await txDone(tx);
+        },
+
+        // Sync metadata
+        async getMeta(key, fallback = null) {
+            const row = await withStore('meta', 'readonly', s => reqToPromise(s.get(key)));
+            return row ? row.value : fallback;
+        },
+        async setMeta(key, value) {
+            return withStore('meta', 'readwrite', s => { s.put({ key, value }); });
+        },
+        async deleteMeta(key) {
+            return withStore('meta', 'readwrite', s => { s.delete(key); });
+        },
+
+        // Storage usage summary
+        async getStats() {
+            const [vaults, notes, images] = await Promise.all([
+                this.getAllVaults(),
+                this.getAllNotes(),
+                this.getAllImages(),
+            ]);
+            const activeVaults = vaults.filter(v => v.deletedAt == null).length;
+            const activeNotes = notes.filter(n => n.deletedAt == null).length;
+            const dirtyNotes = notes.filter(n => n.dirty).length;
+            const dirtyVaults = vaults.filter(v => v.dirty).length;
+            const pendingImages = images.filter(i => !i.uploaded).length;
+            const totalImageBytes = images.reduce((acc, i) => acc + (Number(i.size) || 0), 0);
+            return {
+                activeVaults,
+                activeNotes,
+                dirtyCount: dirtyNotes + dirtyVaults + pendingImages,
+                dirtyNotes,
+                dirtyVaults,
+                pendingImages,
+                imageCount: images.length,
+                totalImageBytes,
+            };
+        },
+    };
+}

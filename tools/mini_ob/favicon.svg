@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2b2448"/>
+      <stop offset="100%" stop-color="#171525"/>
+    </linearGradient>
+    <linearGradient id="gemL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#6c5ce7"/>
+    </linearGradient>
+    <linearGradient id="gemR" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c4b5fd"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
+    </linearGradient>
+    <linearGradient id="gemTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ede9fe"/>
+      <stop offset="100%" stop-color="#a78bfa"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <!-- Obsidian-inspired faceted crystal + minimal note link accent -->
+  <polygon points="256,82 384,174 256,256 128,174" fill="url(#gemTop)"/>
+  <polygon points="128,174 256,256 256,430 144,344" fill="url(#gemL)"/>
+  <polygon points="384,174 368,344 256,430 256,256" fill="url(#gemR)"/>
+  <path d="M256 82 L256 430 M128 174 L256 256 L384 174" stroke="#ffffff" stroke-opacity="0.28" stroke-width="6" fill="none" stroke-linejoin="round"/>
+</svg>

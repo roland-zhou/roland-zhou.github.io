@@ -1,0 +1,2045 @@
+/**
+ * mini_ob — Minimalist offline-first Obsidian-like Markdown PWA.
+ */
+
+import {
+    openObDb,
+    readSettings,
+    writeSettings,
+    normalizeNotePath,
+    noteDisplayName,
+    notePathWithoutExt,
+    noteFolder,
+    buildFolderTree,
+    VERSION_KEY,
+} from './db.js';
+import { sha256Hex, uid } from './merge.js';
+import {
+    renderMarkdown,
+    buildLinkIndex,
+    resolveWikilink,
+    rewriteWikilinksOnRename,
+    fuzzyScore,
+    toggleTaskAtLine,
+    escapeHtml,
+} from './markdown.js';
+import { createImageManager } from './images.js';
+import {
+    createMiniObSync,
+    formatSyncTime,
+    encodePairingCode,
+    decodePairingCode,
+} from './sync.js';
+
+const RELEASES = [
+    { version: '1.0.0', note: '初始发布：支持 Markdown 笔记、快捷键打开/创建、双链、图片上传、多 Vault 隔离与 Cloudflare 离线增量同步' },
+];
+const APP_VERSION = RELEASES[0].version;
+
+const WELCOME_CONTENT = `# 欢迎使用 mini_ob
+
+这是一个极简的离线优先 Markdown 笔记工具（PWA）。
+
+## 快捷操作
+- 按 \`⌘K\` 或 \`⌘O\`（Windows 为 \`Ctrl+K / O\`）快速打开或创建笔记，支持 \`文件夹/笔记名\`
+- 按 \`⌘E\` 切换 **编辑 / 分栏 / 阅读** 模式
+- 输入 \`[[\` 触发双链自动补全，点击不存在的 [[想法收件箱]] 会直接创建它
+- 直接 **粘贴截图**、**拖入图片** 或点击右上角图片图标上传图片（离线亦可先存本地）
+
+## 多 Vault 与同步
+- 左上角可创建和切换多个 **Vault**（彼此独立隔离，设置全局共用一份）
+- 右上角或左下角进入 **全局设置 → Cloudflare 同步**，复用现有 \`roland-tools-sync\` Worker 即可跨设备增量同步，离线编辑联网后自动三路合并
+
+- [x] 本地 IndexedDB 离线存储
+- [ ] 试试点击上方 [[想法收件箱]] 创建你的第二篇笔记
+`;
+
+/* ---------- Application State ---------- */
+
+const db = openObDb();
+let settings = readSettings();
+let vaults = [];          // active vaults (deletedAt == null)
+let allVaults = [];       // including tombstones
+let vaultNotes = [];      // active notes in current vault
+let activeVaultId = '';
+let activeNoteId = '';
+let linkIndex = { backlinksById: new Map(), outgoingById: new Map() };
+
+const navHistory = [];
+let navIndex = -1;
+let saveTimer = null;
+let toastTimer = null;
+let filterQuery = '';
+let pendingConflictMap = new Map(); // originalNoteId -> { conflictNoteId, conflictPath }
+
+// Quick switcher state
+let switcherItems = [];
+let switcherSel = 0;
+
+// Inline [[ autocomplete state
+let wlState = null; // { start, end, query, items, selected }
+
+let sync = null;
+const images = createImageManager({ db, getSync: () => sync });
+
+/* ---------- DOM Refs ---------- */
+
+const $ = (id) => document.getElementById(id);
+
+const els = {
+    app: $('app'),
+    sidebarScrim: $('sidebar-scrim'),
+    vaultName: $('vault-name'),
+    fileTree: $('file-tree'),
+    sidebarFilter: $('sidebar-filter'),
+    btnFilterClear: $('btn-filter-clear'),
+    btnSyncSide: $('btn-sync-side'),
+    syncIconSide: $('sync-icon-side'),
+    syncTextSide: $('sync-text-side'),
+    btnSyncTop: $('btn-sync-top'),
+    syncIconTop: $('sync-icon-top'),
+    btnHistBack: $('btn-hist-back'),
+    btnHistFwd: $('btn-hist-fwd'),
+    notePathBar: $('note-path-bar'),
+    noteFolderCrumb: $('note-folder-crumb'),
+    noteTitleInput: $('note-title-input'),
+    modeSwitch: $('mode-switch'),
+    btnInsertImage: $('btn-insert-image'),
+    btnDeleteNote: $('btn-delete-note'),
+    conflictBanner: $('conflict-banner'),
+    conflictBannerMsg: $('conflict-banner-msg'),
+    btnOpenConflictCopy: $('btn-open-conflict-copy'),
+    btnDismissConflict: $('btn-dismiss-conflict'),
+    emptyState: $('empty-state'),
+    workspace: $('workspace'),
+    editor: $('editor'),
+    editorWrap: $('editor-wrap'),
+    dropOverlay: $('drop-overlay'),
+    wikilinkMenu: $('wikilink-menu'),
+    previewBody: $('preview-body'),
+    linksDock: $('links-dock'),
+    btnToggleLinksDock: $('btn-toggle-links-dock'),
+    linksDockTitle: $('links-dock-title'),
+    linksDockBody: $('links-dock-body'),
+    noteMetaStat: $('note-meta-stat'),
+    // Quick switcher
+    switcherModal: $('switcher-modal'),
+    switcherInput: $('switcher-input'),
+    switcherList: $('switcher-list'),
+    // Vault modal
+    vaultModal: $('vault-modal'),
+    vaultList: $('vault-list'),
+    formNewVault: $('form-new-vault'),
+    newVaultName: $('new-vault-name'),
+    // Settings modal
+    settingsModal: $('settings-modal'),
+    appVersion: $('app-version'),
+    setTheme: $('set-theme'),
+    setFontSize: $('set-fontsize'),
+    setCompress: $('set-compress'),
+    setBacklinks: $('set-backlinks'),
+    localStatsBox: $('local-stats-box'),
+    syncStatusCard: $('sync-status-card'),
+    syncConnectForm: $('sync-connect-form'),
+    syncConnectedActions: $('sync-connected-actions'),
+    syncEndpoint: $('sync-endpoint'),
+    syncToken: $('sync-token'),
+    syncPairInput: $('sync-pair-input'),
+    // Lightbox / Confirm / Toast
+    lightbox: $('lightbox'),
+    lightboxImg: $('lightbox-img'),
+    confirmModal: $('confirm-modal'),
+    confirmTitle: $('confirm-title'),
+    confirmDesc: $('confirm-desc'),
+    confirmCancel: $('confirm-cancel'),
+    confirmOk: $('confirm-ok'),
+    toast: $('toast'),
+    toastMsg: $('toast-msg'),
+    imageFileInput: $('image-file-input'),
+    mdFileInput: $('md-file-input'),
+    jsonFileInput: $('json-file-input'),
+};
+
+/* ---------- Helpers ---------- */
+
+function isMobileLayout() {
+    return window.matchMedia('(max-width: 820px)').matches;
+}
+
+function showToast(msg, kind = 'info', duration = 2800) {
+    clearTimeout(toastTimer);
+    els.toastMsg.textContent = msg;
+    els.toast.className = 'toast';
+    if (kind === 'warn') els.toast.classList.add('is-warn');
+    if (kind === 'error') els.toast.classList.add('is-error');
+    els.toast.hidden = false;
+    toastTimer = setTimeout(() => { els.toast.hidden = true; }, duration);
+}
+
+let confirmResolver = null;
+function askConfirm({ title, desc, okText = '确认', danger = true }) {
+    els.confirmTitle.textContent = title;
+    els.confirmDesc.textContent = desc;
+    els.confirmOk.textContent = okText;
+    els.confirmOk.className = danger ? 'btn danger' : 'btn primary';
+    els.confirmModal.hidden = false;
+    return new Promise(resolve => {
+        confirmResolver = resolve;
+    });
+}
+
+function resolveConfirm(val) {
+    els.confirmModal.hidden = true;
+    const r = confirmResolver;
+    confirmResolver = null;
+    if (r) r(val);
+}
+
+function formatBytes(bytes) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function getActiveNote() {
+    return vaultNotes.find(n => n.id === activeNoteId) || null;
+}
+
+function applyGlobalSettingsToDom() {
+    const root = document.documentElement;
+    if (settings.theme === 'light' || settings.theme === 'dark') {
+        root.setAttribute('data-theme', settings.theme);
+    } else {
+        root.removeAttribute('data-theme');
+    }
+    root.setAttribute('data-font-size', settings.fontSize || 'md');
+
+    const effectiveMode = isMobileLayout() && settings.viewMode === 'split'
+        ? 'edit'
+        : (settings.viewMode || 'split');
+    els.workspace.setAttribute('data-mode', effectiveMode);
+
+    els.modeSwitch.querySelectorAll('.mode-btn').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.mode === effectiveMode);
+    });
+
+    els.linksDock.hidden = !settings.showBacklinks;
+
+    if (!isMobileLayout()) {
+        els.app.classList.toggle('sidebar-collapsed', !settings.sidebarOpen);
+        els.app.classList.remove('mobile-sidebar-open');
+        els.sidebarScrim.hidden = true;
+    }
+}
+
+function saveSettingsPatch(patch) {
+    settings = { ...settings, ...patch };
+    writeSettings(settings);
+    applyGlobalSettingsToDom();
+}
+
+function toggleSidebar(force) {
+    if (isMobileLayout()) {
+        const next = typeof force === 'boolean' ? force : !els.app.classList.contains('mobile-sidebar-open');
+        els.app.classList.toggle('mobile-sidebar-open', next);
+        els.sidebarScrim.hidden = !next;
+    } else {
+        const next = typeof force === 'boolean' ? force : !settings.sidebarOpen;
+        saveSettingsPatch({ sidebarOpen: next });
+    }
+}
+
+function setViewMode(mode) {
+    const clean = isMobileLayout() && mode === 'split' ? 'preview' : mode;
+    saveSettingsPatch({ viewMode: clean });
+    if (clean === 'preview' || clean === 'split') {
+        renderPreview();
+    }
+    if (clean === 'edit' || clean === 'split') {
+        els.editor.focus();
+    }
+}
+
+function cycleViewMode() {
+    const cur = els.workspace.getAttribute('data-mode');
+    if (isMobileLayout()) {
+        setViewMode(cur === 'preview' ? 'edit' : 'preview');
+    } else {
+        const order = ['edit', 'split', 'preview'];
+        const next = order[(order.indexOf(cur) + 1) % order.length];
+        setViewMode(next);
+    }
+}
+
+/* ---------- Data Loading & Vault Isolation ---------- */
+
+async function ensureDefaultVault() {
+    allVaults = await db.getAllVaults();
+    vaults = allVaults.filter(v => v.deletedAt == null).sort((a, b) => a.createdAt - b.createdAt);
+
+    if (vaults.length === 0) {
+        const now = Date.now();
+        const v = {
+            id: uid(),
+            name: '默认库',
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+            dirty: true,
+        };
+        await db.putVault(v);
+        const welcomeNote = {
+            id: uid(),
+            vaultId: v.id,
+            path: '欢迎使用.md',
+            content: WELCOME_CONTENT,
+            contentHash: await sha256Hex(WELCOME_CONTENT),
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+            remoteVersion: 0,
+            baseContent: null,
+            basePath: null,
+            baseDeletedAt: null,
+            dirty: true,
+        };
+        await db.putNote(welcomeNote);
+        allVaults.push(v);
+        vaults = [v];
+        settings.activeVaultId = v.id;
+        settings.activeNoteByVault[v.id] = welcomeNote.id;
+        writeSettings(settings);
+    }
+}
+
+async function reloadVaultsAndNotes({ preserveEditorIfUnchanged = false } = {}) {
+    allVaults = await db.getAllVaults();
+    vaults = allVaults.filter(v => v.deletedAt == null).sort((a, b) => a.createdAt - b.createdAt);
+
+    if (!vaults.length) {
+        await ensureDefaultVault();
+    }
+
+    if (!vaults.some(v => v.id === activeVaultId)) {
+        activeVaultId = vaults.some(v => v.id === settings.activeVaultId)
+            ? settings.activeVaultId
+            : vaults[0].id;
+    }
+
+    const currentVault = vaults.find(v => v.id === activeVaultId) || vaults[0];
+    els.vaultName.textContent = currentVault.name;
+
+    const rawNotes = await db.getNotesByVault(activeVaultId);
+    vaultNotes = rawNotes.filter(n => n.deletedAt == null);
+    linkIndex = buildLinkIndex(vaultNotes);
+
+    const savedNoteId = settings.activeNoteByVault?.[activeVaultId];
+    if (!vaultNotes.some(n => n.id === activeNoteId)) {
+        if (savedNoteId && vaultNotes.some(n => n.id === savedNoteId)) {
+            activeNoteId = savedNoteId;
+        } else if (vaultNotes.length) {
+            const recent = [...vaultNotes].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+            activeNoteId = recent.id;
+        } else {
+            activeNoteId = '';
+        }
+    }
+
+    renderSidebarTree();
+    renderActiveNote({ preserveEditorIfUnchanged });
+    updateNavButtons();
+}
+
+async function switchVault(vaultId) {
+    if (vaultId === activeVaultId) return;
+    await flushPendingSave();
+    activeVaultId = vaultId;
+    activeNoteId = settings.activeNoteByVault?.[vaultId] || '';
+    navHistory.length = 0;
+    navIndex = -1;
+    filterQuery = '';
+    els.sidebarFilter.value = '';
+    els.btnFilterClear.hidden = true;
+    saveSettingsPatch({ activeVaultId });
+    await reloadVaultsAndNotes();
+    if (activeNoteId) pushNavHistory(activeNoteId);
+}
+
+/* ---------- Navigation & Note Selection ---------- */
+
+function pushNavHistory(noteId) {
+    if (!noteId) return;
+    if (navHistory[navIndex] === noteId) return;
+    navHistory.splice(navIndex + 1);
+    navHistory.push(noteId);
+    if (navHistory.length > 50) navHistory.shift();
+    navIndex = navHistory.length - 1;
+    updateNavButtons();
+}
+
+function updateNavButtons() {
+    els.btnHistBack.disabled = navIndex <= 0;
+    els.btnHistFwd.disabled = navIndex < 0 || navIndex >= navHistory.length - 1;
+}
+
+async function selectNote(noteId, { recordHistory = true, focusEditor = false } = {}) {
+    if (noteId === activeNoteId && getActiveNote()) {
+        if (focusEditor) els.editor.focus();
+        return;
+    }
+    await flushPendingSave();
+    hideWikilinkMenu();
+
+    activeNoteId = noteId;
+    settings.activeNoteByVault = { ...settings.activeNoteByVault, [activeVaultId]: noteId };
+    writeSettings(settings);
+
+    if (recordHistory && noteId) pushNavHistory(noteId);
+    renderSidebarTree();
+    renderActiveNote();
+    updateNavButtons();
+    if (isMobileLayout()) toggleSidebar(false);
+    if (focusEditor && els.workspace.getAttribute('data-mode') !== 'preview') {
+        els.editor.focus();
+    }
+}
+
+async function navigateHistory(delta) {
+    const nextIdx = navIndex + delta;
+    if (nextIdx < 0 || nextIdx >= navHistory.length) return;
+    const targetId = navHistory[nextIdx];
+    if (!vaultNotes.some(n => n.id === targetId)) return;
+    navIndex = nextIdx;
+    await selectNote(targetId, { recordHistory: false });
+}
+
+/* ---------- Note CRUD & Wikilink Rename Propagation ---------- */
+
+function makeUniquePath(desiredPath, excludeNoteId = null) {
+    const normalized = normalizeNotePath(desiredPath);
+    const existing = new Set(
+        vaultNotes
+            .filter(n => n.id !== excludeNoteId && n.deletedAt == null)
+            .map(n => n.path.toLowerCase())
+    );
+    if (!existing.has(normalized.toLowerCase())) return normalized;
+
+    const stem = notePathWithoutExt(normalized);
+    let idx = 2;
+    while (existing.has(`${stem} ${idx}.md`.toLowerCase())) idx++;
+    return `${stem} ${idx}.md`;
+}
+
+async function createNote(rawName = '', initialContent = null) {
+    await flushPendingSave();
+    const baseName = rawName.trim() || `未命名笔记`;
+    const path = makeUniquePath(baseName);
+    const title = noteDisplayName(path);
+    const content = initialContent !== null ? initialContent : `# ${title}\n\n`;
+    const now = Date.now();
+    const note = {
+        id: uid(),
+        vaultId: activeVaultId,
+        path,
+        content,
+        contentHash: await sha256Hex(content),
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        remoteVersion: 0,
+        baseContent: null,
+        basePath: null,
+        baseDeletedAt: null,
+        dirty: true,
+    };
+
+    await db.putNote(note);
+    vaultNotes.push(note);
+    linkIndex = buildLinkIndex(vaultNotes);
+    sync?.markDirty();
+
+    await selectNote(note.id, { recordHistory: true, focusEditor: true });
+    if (els.workspace.getAttribute('data-mode') === 'preview') {
+        setViewMode(isMobileLayout() ? 'edit' : 'split');
+    }
+    // Place cursor at end
+    els.editor.focus();
+    els.editor.selectionStart = els.editor.selectionEnd = content.length;
+    return note;
+}
+
+async function openOrCreateByTarget(target) {
+    const cleanTarget = String(target || '').trim();
+    if (!cleanTarget) return;
+    const resolved = resolveWikilink(cleanTarget, vaultNotes);
+    if (resolved) {
+        await selectNote(resolved.id, { recordHistory: true });
+        return;
+    }
+    const created = await createNote(cleanTarget);
+    showToast(`已创建笔记「${noteDisplayName(created.path)}」`);
+}
+
+async function renameActiveNote(rawInput) {
+    const note = getActiveNote();
+    if (!note) return;
+
+    const trimmed = String(rawInput || '').trim();
+    if (!trimmed) {
+        renderTitleBar(note);
+        return;
+    }
+
+    // If user didn't include a slash, keep the existing folder prefix
+    const folder = noteFolder(note.path);
+    const candidate = trimmed.includes('/') ? trimmed : (folder ? `${folder}/${trimmed}` : trimmed);
+    const nextPath = normalizeNotePath(candidate);
+
+    if (nextPath === note.path) {
+        renderTitleBar(note);
+        return;
+    }
+
+    const collision = vaultNotes.find(
+        n => n.id !== note.id && n.path.toLowerCase() === nextPath.toLowerCase()
+    );
+    if (collision) {
+        showToast(`已存在同名笔记「${notePathWithoutExt(nextPath)}」`, 'warn');
+        renderTitleBar(note);
+        return;
+    }
+
+    const oldPath = note.path;
+    const now = Date.now();
+    note.path = nextPath;
+    note.updatedAt = now;
+    note.dirty = true;
+
+    const modifiedNotes = [note];
+    let updatedLinksCount = 0;
+
+    // Auto-update [[wikilinks]] in all notes of the same vault
+    for (const other of vaultNotes) {
+        if (other.id === note.id) continue;
+        const rewritten = rewriteWikilinksOnRename(other.content, oldPath, nextPath);
+        if (rewritten.changed) {
+            other.content = rewritten.content;
+            other.contentHash = await sha256Hex(other.content);
+            other.updatedAt = now;
+            other.dirty = true;
+            modifiedNotes.push(other);
+            updatedLinksCount++;
+        }
+    }
+
+    await db.putNotes(modifiedNotes);
+    linkIndex = buildLinkIndex(vaultNotes);
+    sync?.markDirty();
+
+    renderSidebarTree();
+    renderTitleBar(note);
+    renderPreview();
+    renderLinksDock();
+
+    if (updatedLinksCount > 0) {
+        showToast(`已重命名并自动更新 ${updatedLinksCount} 篇笔记中的双链`);
+    }
+}
+
+async function deleteActiveNote() {
+    const note = getActiveNote();
+    if (!note) return;
+    const ok = await askConfirm({
+        title: `删除「${noteDisplayName(note.path)}」？`,
+        desc: '笔记将从当前 Vault 中删除（同步后其他设备也会移除）。',
+        okText: '删除笔记',
+        danger: true,
+    });
+    if (!ok) return;
+
+    await flushPendingSave();
+    const now = Date.now();
+    note.deletedAt = now;
+    note.updatedAt = now;
+    note.dirty = true;
+    await db.putNote(note);
+
+    vaultNotes = vaultNotes.filter(n => n.id !== note.id);
+    pendingConflictMap.delete(note.id);
+    linkIndex = buildLinkIndex(vaultNotes);
+    sync?.markDirty();
+
+    const next = vaultNotes.sort((a, b) => b.updatedAt - a.updatedAt)[0];
+    activeNoteId = next ? next.id : '';
+    settings.activeNoteByVault = { ...settings.activeNoteByVault, [activeVaultId]: activeNoteId };
+    writeSettings(settings);
+
+    renderSidebarTree();
+    renderActiveNote();
+    showToast('笔记已删除');
+}
+
+/* ---------- Auto-save & Rendering ---------- */
+
+async function persistEditorContentNow() {
+    const note = getActiveNote();
+    if (!note) return;
+    const nextContent = els.editor.value;
+    if (nextContent === note.content) return;
+
+    note.content = nextContent;
+    note.contentHash = await sha256Hex(nextContent);
+    note.updatedAt = Date.now();
+    note.dirty = true;
+    await db.putNote(note);
+
+    linkIndex = buildLinkIndex(vaultNotes);
+    renderLinksDock();
+    renderSidebarTree();
+    sync?.markDirty();
+}
+
+async function flushPendingSave() {
+    if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+        await persistEditorContentNow();
+    }
+}
+
+function scheduleEditorSave() {
+    const note = getActiveNote();
+    if (!note) return;
+
+    // Immediate preview & stat refresh
+    if (els.workspace.getAttribute('data-mode') !== 'edit') {
+        renderPreview(els.editor.value);
+    }
+    updateNoteMetaStat(els.editor.value);
+
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+        saveTimer = null;
+        persistEditorContentNow();
+    }, 320);
+}
+
+function renderTitleBar(note) {
+    if (!note) {
+        els.notePathBar.hidden = true;
+        return;
+    }
+    els.notePathBar.hidden = false;
+    const folder = noteFolder(note.path);
+    els.noteFolderCrumb.textContent = folder ? `${folder} / ` : '';
+    els.noteTitleInput.value = noteDisplayName(note.path);
+    els.noteTitleInput.title = `${note.path}（点击修改名称，输入 文件夹/名称 可移动目录）`;
+}
+
+function updateNoteMetaStat(text) {
+    const str = String(text || '');
+    const chars = str.replace(/\s+/g, '').length;
+    const lines = str ? str.split('\n').length : 0;
+    els.noteMetaStat.textContent = `${chars} 字 · ${lines} 行`;
+}
+
+function renderConflictBanner() {
+    const info = pendingConflictMap.get(activeNoteId);
+    if (!info) {
+        els.conflictBanner.hidden = true;
+        return;
+    }
+    els.conflictBannerMsg.textContent = `检测到离线重叠编辑冲突：当前已保留远端版本，你的本地更改已另存为「${noteDisplayName(info.conflictPath)}」`;
+    els.conflictBanner.hidden = false;
+}
+
+function renderActiveNote({ preserveEditorIfUnchanged = false } = {}) {
+    const note = getActiveNote();
+    const hasNote = Boolean(note);
+
+    els.emptyState.hidden = hasNote;
+    els.workspace.hidden = !hasNote;
+    els.modeSwitch.hidden = !hasNote;
+    els.btnInsertImage.hidden = !hasNote;
+    els.btnDeleteNote.hidden = !hasNote;
+
+    if (!note) {
+        renderTitleBar(null);
+        els.conflictBanner.hidden = true;
+        return;
+    }
+
+    renderTitleBar(note);
+    renderConflictBanner();
+
+    if (!preserveEditorIfUnchanged || els.editor.value !== note.content) {
+        const isFocused = document.activeElement === els.editor;
+        const selStart = els.editor.selectionStart;
+        const selEnd = els.editor.selectionEnd;
+        els.editor.value = note.content;
+        if (isFocused) {
+            const len = note.content.length;
+            els.editor.selectionStart = Math.min(selStart, len);
+            els.editor.selectionEnd = Math.min(selEnd, len);
+        }
+    }
+
+    updateNoteMetaStat(note.content);
+    renderPreview(note.content);
+    renderLinksDock();
+}
+
+function renderPreview(contentOverride) {
+    const note = getActiveNote();
+    if (!note) return;
+    const text = contentOverride !== undefined ? contentOverride : note.content;
+    els.previewBody.innerHTML = renderMarkdown(text, {
+        vaultNotes,
+        getCachedImageUrl: (id) => images.getCachedUrl(id),
+    });
+    images.hydrateContainer(els.previewBody);
+}
+
+function renderLinksDock() {
+    const note = getActiveNote();
+    if (!note) return;
+    const backlinks = linkIndex.backlinksById.get(note.id) || [];
+    const outgoing = linkIndex.outgoingById.get(note.id) || [];
+
+    els.linksDockTitle.textContent = `反向链接 (${backlinks.length}) · 出链 (${outgoing.length})`;
+
+    const backHtml = backlinks.length
+        ? backlinks.map(entry => {
+            const snippet = entry.snippets[0]?.text || '';
+            return `<button type="button" class="backlink-item" data-jump-note="${escapeHtml(entry.sourceNote.id)}">
+                <div class="backlink-name">${escapeHtml(noteDisplayName(entry.sourceNote.path))}</div>
+                <div class="backlink-snippet">${escapeHtml(snippet)}</div>
+            </button>`;
+        }).join('')
+        : '<div class="links-empty">暂无其他笔记链接到此页</div>';
+
+    const outHtml = outgoing.length
+        ? `<div class="outlink-chips">${outgoing.map(item => {
+            const cls = item.resolvedNote ? 'outlink-chip' : 'outlink-chip is-unresolved';
+            const label = item.alias || item.target;
+            return `<button type="button" class="${cls}" data-jump-wikilink="${escapeHtml(item.target)}">[[${escapeHtml(label)}]]</button>`;
+        }).join('')}</div>`
+        : '<div class="links-empty">当前笔记暂无 [[双链]]</div>';
+
+    els.linksDockBody.innerHTML = `
+        <div>
+            <div class="links-group-title">反向链接（引用此笔记）</div>
+            ${backHtml}
+        </div>
+        <div>
+            <div class="links-group-title">出链（此笔记引用）</div>
+            ${outHtml}
+        </div>
+    `;
+}
+
+function renderSidebarTree() {
+    const q = filterQuery.trim();
+    if (q) {
+        const qLower = q.toLowerCase();
+        const scored = [];
+        for (const n of vaultNotes) {
+            const pathNoExt = notePathWithoutExt(n.path);
+            const titleScore = fuzzyScore(q, pathNoExt);
+            const contentIdx = n.content.toLowerCase().indexOf(qLower);
+            if (titleScore > 0 || contentIdx >= 0) {
+                let snippet = '';
+                if (contentIdx >= 0) {
+                    const start = Math.max(0, contentIdx - 18);
+                    snippet = n.content.slice(start, contentIdx + 56).replace(/\s+/g, ' ');
+                }
+                scored.push({
+                    note: n,
+                    score: titleScore * 2 + (contentIdx >= 0 ? 150 : 0),
+                    snippet,
+                });
+            }
+        }
+        scored.sort((a, b) => b.score - a.score || b.note.updatedAt - a.note.updatedAt);
+
+        if (!scored.length) {
+            els.fileTree.innerHTML = `<div class="tree-empty">未找到匹配「${escapeHtml(q)}」的笔记</div>`;
+            return;
+        }
+        els.fileTree.innerHTML = scored.map(({ note, snippet }) => {
+            const active = note.id === activeNoteId ? ' is-active' : '';
+            const folder = noteFolder(note.path);
+            return `<button type="button" class="tree-note-row tree-search-item${active}" data-note-id="${escapeHtml(note.id)}">
+                <div class="tree-search-top">
+                    <svg class="file-ico"><use href="#i-file"/></svg>
+                    <span class="tree-label">${escapeHtml(noteDisplayName(note.path))}</span>
+                    ${note.dirty ? '<span class="tree-dirty-dot" title="待同步"></span>' : ''}
+                </div>
+                ${folder ? `<span class="tree-search-path">${escapeHtml(folder)}</span>` : ''}
+                ${snippet ? `<span class="tree-snippet">${escapeHtml(snippet)}</span>` : ''}
+            </button>`;
+        }).join('');
+        return;
+    }
+
+    if (!vaultNotes.length) {
+        els.fileTree.innerHTML = '<div class="tree-empty">当前 Vault 还没有笔记，按 ⌘K 或点击 + 创建</div>';
+        return;
+    }
+
+    const tree = buildFolderTree(vaultNotes);
+    const parts = [];
+
+    const renderNode = (node, depth) => {
+        const indent = depth * 14;
+        for (const folder of node.sortedFolders) {
+            const key = `${activeVaultId}/${folder.path}`;
+            const collapsed = Boolean(settings.collapsedFolders?.[key]);
+            parts.push(
+                `<button type="button" class="tree-folder-row${collapsed ? '' : ' is-open'}" data-folder-key="${escapeHtml(key)}" style="padding-left:${8 + indent}px">
+                    <svg class="folder-chevron"><use href="#i-chevron-right"/></svg>
+                    <svg class="folder-ico"><use href="#i-folder"/></svg>
+                    <span class="tree-label">${escapeHtml(folder.name)}</span>
+                </button>`
+            );
+            if (!collapsed) renderNode(folder, depth + 1);
+        }
+        for (const note of node.notes) {
+            const active = note.id === activeNoteId ? ' is-active' : '';
+            parts.push(
+                `<button type="button" class="tree-note-row${active}" data-note-id="${escapeHtml(note.id)}" style="padding-left:${8 + indent + (depth > 0 ? 14 : 0)}px">
+                    <svg class="file-ico"><use href="#i-file"/></svg>
+                    <span class="tree-label">${escapeHtml(noteDisplayName(note.path))}</span>
+                    ${note.dirty ? '<span class="tree-dirty-dot" title="有本地未同步更改"></span>' : ''}
+                </button>`
+            );
+        }
+    };
+
+    renderNode(tree, 0);
+    els.fileTree.innerHTML = parts.join('');
+}
+
+/* ---------- Quick Switcher (Cmd/Ctrl + K or O) ---------- */
+
+function openSwitcher() {
+    els.switcherModal.hidden = false;
+    els.switcherInput.value = '';
+    updateSwitcherList('');
+    requestAnimationFrame(() => els.switcherInput.focus());
+}
+
+function closeSwitcher() {
+    els.switcherModal.hidden = true;
+}
+
+function updateSwitcherList(query) {
+    const q = String(query || '').trim();
+    const results = [];
+
+    for (const n of vaultNotes) {
+        const pathNoExt = notePathWithoutExt(n.path);
+        const s = q ? fuzzyScore(q, pathNoExt) : 1;
+        if (s > 0) {
+            results.push({ type: 'open', note: n, score: s });
+        }
+    }
+    results.sort((a, b) => b.score - a.score || b.note.updatedAt - a.note.updatedAt);
+
+    const exactExists = q
+        ? vaultNotes.some(n => notePathWithoutExt(n.path).toLowerCase() === q.replace(/\.md$/i, '').toLowerCase()
+            || noteDisplayName(n.path).toLowerCase() === q.replace(/\.md$/i, '').toLowerCase())
+        : false;
+
+    const list = results.slice(0, 24);
+    if (q && !exactExists) {
+        list.push({ type: 'create', query: q });
+    }
+    if (!q && list.length === 0) {
+        list.push({ type: 'create', query: '未命名笔记' });
+    }
+
+    switcherItems = list;
+    switcherSel = 0;
+    renderSwitcherItems();
+}
+
+function renderSwitcherItems() {
+    if (!switcherItems.length) {
+        els.switcherList.innerHTML = '<div class="tree-empty">输入任意名称即可直接创建笔记</div>';
+        return;
+    }
+    els.switcherList.innerHTML = switcherItems.map((item, idx) => {
+        const sel = idx === switcherSel ? ' is-selected' : '';
+        if (item.type === 'create') {
+            return `<button type="button" class="switcher-item${sel}" data-sw-idx="${idx}">
+                <div class="switcher-item-main">
+                    <div class="switcher-item-title">创建「${escapeHtml(item.query)}」</div>
+                    <div class="switcher-item-sub">新建 Markdown 文件于当前 Vault</div>
+                </div>
+                <span class="switcher-badge">新建</span>
+            </button>`;
+        }
+        const folder = noteFolder(item.note.path);
+        return `<button type="button" class="switcher-item${sel}" data-sw-idx="${idx}">
+            <div class="switcher-item-main">
+                <div class="switcher-item-title">${escapeHtml(noteDisplayName(item.note.path))}</div>
+                ${folder ? `<div class="switcher-item-sub">${escapeHtml(folder)}</div>` : ''}
+            </div>
+        </button>`;
+    }).join('');
+}
+
+async function confirmSwitcherSelection(idx = switcherSel) {
+    const item = switcherItems[idx];
+    if (!item) return;
+    closeSwitcher();
+    if (item.type === 'create') {
+        await createNote(item.query);
+    } else {
+        await selectNote(item.note.id, { recordHistory: true, focusEditor: true });
+    }
+}
+
+/* ---------- Inline [[ Wikilink Autocomplete ---------- */
+
+function hideWikilinkMenu() {
+    wlState = null;
+    els.wikilinkMenu.hidden = true;
+}
+
+function checkWikilinkTrigger() {
+    const ta = els.editor;
+    const pos = ta.selectionStart;
+    if (pos !== ta.selectionEnd) { hideWikilinkMenu(); return; }
+
+    const before = ta.value.slice(Math.max(0, pos - 80), pos);
+    const openIdx = before.lastIndexOf('[[');
+    if (openIdx < 0) { hideWikilinkMenu(); return; }
+    const fragment = before.slice(openIdx + 2);
+    if (fragment.includes(']]') || fragment.includes('\n')) { hideWikilinkMenu(); return; }
+
+    const query = fragment.split('|')[0].trim();
+    const candidates = vaultNotes
+        .map(n => ({ note: n, score: query ? fuzzyScore(query, notePathWithoutExt(n.path)) : 1 }))
+        .filter(x => x.score > 0)
+        .sort((a, b) => b.score - a.score || b.note.updatedAt - a.note.updatedAt)
+        .slice(0, 8)
+        .map(x => ({
+            type: 'note',
+            label: noteDisplayName(x.note.path),
+            sub: noteFolder(x.note.path),
+            insert: noteFolder(x.note.path) ? notePathWithoutExt(x.note.path) : noteDisplayName(x.note.path),
+        }));
+
+    if (query && !candidates.some(c => c.label.toLowerCase() === query.toLowerCase() || c.insert.toLowerCase() === query.toLowerCase())) {
+        candidates.push({
+            type: 'new',
+            label: `链接到新笔记「${query}」`,
+            sub: '点击双链时自动创建',
+            insert: query,
+        });
+    }
+
+    if (!candidates.length) { hideWikilinkMenu(); return; }
+
+    wlState = {
+        start: pos - fragment.length,
+        end: pos,
+        items: candidates,
+        selected: 0,
+    };
+    renderWikilinkMenu();
+}
+
+function renderWikilinkMenu() {
+    if (!wlState) return;
+    els.wikilinkMenu.innerHTML = wlState.items.map((item, idx) => `
+        <button type="button" class="wikilink-opt${idx === wlState.selected ? ' is-selected' : ''}" data-wl-idx="${idx}">
+            <span>${escapeHtml(item.label)}</span>
+            ${item.sub ? `<span class="wikilink-opt-sub">${escapeHtml(item.sub)}</span>` : ''}
+        </button>
+    `).join('');
+    els.wikilinkMenu.hidden = false;
+}
+
+function applyWikilinkSelection(idx = wlState?.selected ?? 0) {
+    if (!wlState) return;
+    const item = wlState.items[idx];
+    if (!item) return;
+    const ta = els.editor;
+    const val = ta.value;
+    const after = val.slice(wlState.end);
+    const closing = after.startsWith(']]') ? '' : ']]';
+    const nextVal = val.slice(0, wlState.start) + item.insert + closing + after;
+    const nextCaret = wlState.start + item.insert.length + 2;
+    ta.value = nextVal;
+    ta.selectionStart = ta.selectionEnd = nextCaret;
+    hideWikilinkMenu();
+    scheduleEditorSave();
+    ta.focus();
+}
+
+/* ---------- Editor Helpers & Image Upload ---------- */
+
+function insertAtCursor(text, selectOffset = 0) {
+    const ta = els.editor;
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const val = ta.value;
+    ta.value = val.slice(0, start) + text + val.slice(end);
+    const caret = start + text.length + selectOffset;
+    ta.selectionStart = ta.selectionEnd = Math.max(0, caret);
+    scheduleEditorSave();
+    ta.focus();
+}
+
+function wrapSelection(wrapper) {
+    const ta = els.editor;
+    const start = ta.selectionStart;
+    const end = ta.selectionEnd;
+    const selected = ta.value.slice(start, end) || '文本';
+    const replacement = `${wrapper}${selected}${wrapper}`;
+    ta.value = ta.value.slice(0, start) + replacement + ta.value.slice(end);
+    ta.selectionStart = start + wrapper.length;
+    ta.selectionEnd = start + wrapper.length + selected.length;
+    scheduleEditorSave();
+    ta.focus();
+}
+
+async function handleImageFiles(fileList) {
+    const note = getActiveNote();
+    if (!note) {
+        showToast('请先打开或创建一篇笔记', 'warn');
+        return;
+    }
+    const files = [...(fileList || [])].filter(f => f && (f.type || '').startsWith('image/'));
+    if (!files.length) return;
+
+    const snippets = [];
+    for (const file of files) {
+        try {
+            const saved = await images.saveImageFile(file, { compress: Boolean(settings.compressImages) });
+            snippets.push(saved.markdown);
+        } catch (err) {
+            showToast(err?.message || '图片处理失败', 'error');
+        }
+    }
+
+    if (snippets.length) {
+        const block = `${els.editor.selectionStart > 0 && els.editor.value[els.editor.selectionStart - 1] !== '\n' ? '\n' : ''}${snippets.join('\n')}\n`;
+        insertAtCursor(block);
+        await persistEditorContentNow();
+        renderPreview();
+        showToast(`已插入 ${snippets.length} 张图片（已存本地${sync?.isConfigured() ? '，将自动同步' : ''}）`);
+    }
+}
+
+/* ---------- Vault Manager Modal ---------- */
+
+async function openVaultModal() {
+    const allNotes = await db.getAllNotes();
+    const countByVault = new Map();
+    for (const n of allNotes) {
+        if (n.deletedAt == null) {
+            countByVault.set(n.vaultId, (countByVault.get(n.vaultId) || 0) + 1);
+        }
+    }
+
+    els.vaultList.innerHTML = vaults.map(v => {
+        const isCurrent = v.id === activeVaultId;
+        const count = countByVault.get(v.id) || 0;
+        return `<div class="vault-row${isCurrent ? ' is-current' : ''}" data-vault-id="${escapeHtml(v.id)}">
+            <button type="button" class="vault-row-main" data-switch-vault="${escapeHtml(v.id)}">
+                <svg><use href="#i-vault"/></svg>
+                <span class="vault-row-title">${escapeHtml(v.name)}</span>
+                <span class="vault-row-count">${count} 篇</span>
+            </button>
+            <div class="vault-row-actions">
+                <button type="button" class="icon-btn" data-rename-vault="${escapeHtml(v.id)}" title="重命名"><svg><use href="#i-edit"/></svg></button>
+                ${vaults.length > 1 ? `<button type="button" class="icon-btn" data-delete-vault="${escapeHtml(v.id)}" title="删除 Vault"><svg><use href="#i-trash"/></svg></button>` : ''}
+            </div>
+        </div>`;
+    }).join('');
+    els.newVaultName.value = '';
+    els.vaultModal.hidden = false;
+}
+
+async function createVault(name) {
+    const clean = String(name || '').trim().slice(0, 40);
+    if (!clean) return;
+    const now = Date.now();
+    const v = {
+        id: uid(),
+        name: clean,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        dirty: true,
+    };
+    await db.putVault(v);
+    sync?.markDirty();
+    els.vaultModal.hidden = true;
+    await switchVault(v.id);
+    showToast(`已创建并切换至「${clean}」`);
+}
+
+async function renameVault(vaultId) {
+    const v = vaults.find(x => x.id === vaultId);
+    if (!v) return;
+    const next = window.prompt('输入新的 Vault 名称：', v.name);
+    if (!next || !next.trim() || next.trim() === v.name) return;
+    v.name = next.trim().slice(0, 40);
+    v.updatedAt = Date.now();
+    v.dirty = true;
+    await db.putVault(v);
+    sync?.markDirty();
+    await reloadVaultsAndNotes({ preserveEditorIfUnchanged: true });
+    await openVaultModal();
+    showToast(`Vault 已重命名为「${v.name}」`);
+}
+
+async function deleteVault(vaultId) {
+    const v = vaults.find(x => x.id === vaultId);
+    if (!v || vaults.length <= 1) return;
+    const ok = await askConfirm({
+        title: `删除 Vault「${v.name}」？`,
+        desc: '该 Vault 下的所有笔记也会被标记删除并同步至云端，此操作不可撤销。',
+        okText: '删除 Vault',
+        danger: true,
+    });
+    if (!ok) return;
+
+    const now = Date.now();
+    v.deletedAt = now;
+    v.updatedAt = now;
+    v.dirty = true;
+    await db.putVault(v);
+
+    const notes = await db.getNotesByVault(vaultId);
+    const tombstones = notes.filter(n => n.deletedAt == null).map(n => ({
+        ...n,
+        deletedAt: now,
+        updatedAt: now,
+        dirty: true,
+    }));
+    if (tombstones.length) await db.putNotes(tombstones);
+
+    sync?.markDirty();
+    els.vaultModal.hidden = true;
+
+    const remaining = vaults.filter(x => x.id !== vaultId);
+    await switchVault(remaining[0].id);
+    showToast(`已删除 Vault「${v.name}」`);
+}
+
+/* ---------- Global Settings & Sync Modal ---------- */
+
+function switchSettingsTab(tabName) {
+    els.settingsModal.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.tab === tabName);
+    });
+    els.settingsModal.querySelectorAll('.tab-panel').forEach(panel => {
+        panel.hidden = panel.dataset.panel !== tabName;
+    });
+}
+
+async function refreshSettingsModal() {
+    els.appVersion.textContent = `v${APP_VERSION}`;
+    els.setTheme.value = settings.theme || 'auto';
+    els.setFontSize.value = settings.fontSize || 'md';
+    els.setCompress.checked = Boolean(settings.compressImages);
+    els.setBacklinks.checked = Boolean(settings.showBacklinks);
+
+    const stats = await db.getStats();
+    els.localStatsBox.innerHTML = `
+        共 <strong>${stats.activeVaults}</strong> 个 Vault · <strong>${stats.activeNotes}</strong> 篇笔记 · <strong>${stats.imageCount}</strong> 张本地缓存图片（${formatBytes(stats.totalImageBytes)}）<br>
+        待同步队列：<strong>${stats.dirtyCount}</strong> 项（笔记 ${stats.dirtyNotes} · Vault ${stats.dirtyVaults} · 图片 ${stats.pendingImages}）
+    `;
+
+    renderSyncStatusInModal();
+}
+
+function renderSyncStatusInModal() {
+    if (!sync) return;
+    const st = sync.getStatus();
+    const cfg = sync.getConfig();
+
+    els.syncConnectForm.hidden = st.configured;
+    els.syncConnectedActions.hidden = !st.configured;
+
+    if (!st.configured) {
+        els.syncStatusCard.innerHTML = `
+            <div class="sync-status-line">
+                <span>同步状态</span>
+                <span class="sync-status-badge">未配置（纯本地离线模式）</span>
+            </div>
+        `;
+        return;
+    }
+
+    let badgeText = '已同步';
+    let badgeCls = 'is-ok';
+    if (st.state === 'syncing') { badgeText = '正在同步…'; badgeCls = ''; }
+    else if (st.state === 'offline') { badgeText = `离线（本地待同步 ${st.pendingCount} 项）`; badgeCls = 'is-warn'; }
+    else if (st.state === 'dirty') { badgeText = `有 ${st.pendingCount} 项更改待同步`; badgeCls = 'is-warn'; }
+    else if (st.state === 'error') { badgeText = `同步异常：${st.lastError}`; badgeCls = 'is-err'; }
+
+    const imgStoreLabel = st.imageStorage === 'r2'
+        ? 'Cloudflare R2（推荐，单图 10 MB）'
+        : (st.imageStorage === 'd1' ? 'D1 回退存储（单图 1.3 MB，可绑定 R2 扩容）' : '连接后自动检测');
+
+    els.syncStatusCard.innerHTML = `
+        <div class="sync-status-line">
+            <span>状态</span>
+            <span class="sync-status-badge ${badgeCls}">${escapeHtml(badgeText)}</span>
+        </div>
+        <div class="sync-status-line">
+            <span>Worker</span>
+            <span><code>${escapeHtml(st.host)}</code></span>
+        </div>
+        <div class="sync-status-line">
+            <span>图片存储</span>
+            <span>${escapeHtml(imgStoreLabel)}</span>
+        </div>
+        <div class="sync-status-line">
+            <span>上次同步</span>
+            <span>${escapeHtml(formatSyncTime(st.lastSyncAt))}</span>
+        </div>
+    `;
+    if (cfg) {
+        els.syncEndpoint.value = cfg.endpoint;
+        els.syncToken.value = cfg.token;
+    }
+}
+
+async function openSettingsModal(tab = 'general') {
+    switchSettingsTab(tab);
+    await refreshSettingsModal();
+    els.settingsModal.hidden = false;
+}
+
+function updateSyncButtons(status) {
+    const iconMap = {
+        unconfigured: '#i-cloud',
+        idle: '#i-cloud',
+        synced: '#i-cloud-check',
+        dirty: '#i-cloud-up',
+        syncing: '#i-sync',
+        offline: '#i-cloud-off',
+        error: '#i-cloud-alert',
+    };
+    const labelMap = {
+        unconfigured: '云同步',
+        idle: '云同步',
+        synced: '已同步',
+        dirty: status.pendingCount > 0 ? `待同步 (${status.pendingCount})` : '待同步',
+        syncing: '同步中…',
+        offline: status.pendingCount > 0 ? `离线 (${status.pendingCount})` : '离线',
+        error: '同步失败',
+    };
+    const href = iconMap[status.state] || '#i-cloud';
+
+    els.btnSyncSide.dataset.state = status.state;
+    els.btnSyncTop.dataset.state = status.state;
+    els.syncIconSide.innerHTML = `<use href="${href}"/>`;
+    els.syncIconTop.innerHTML = `<use href="${href}"/>`;
+    els.syncTextSide.textContent = labelMap[status.state] || '云同步';
+    els.btnSyncSide.title = status.lastError || labelMap[status.state];
+    els.btnSyncTop.title = status.lastError || labelMap[status.state];
+
+    if (!els.settingsModal.hidden) {
+        renderSyncStatusInModal();
+    }
+}
+
+/* ---------- Import / Export ---------- */
+
+async function exportCurrentVaultJson() {
+    await flushPendingSave();
+    const vault = vaults.find(v => v.id === activeVaultId);
+    if (!vault) return;
+
+    const payload = {
+        format: 'mini_ob_vault_v1',
+        exportedAt: new Date().toISOString(),
+        vault: { name: vault.name },
+        notes: vaultNotes.map(n => ({
+            path: n.path,
+            content: n.content,
+            createdAt: n.createdAt,
+            updatedAt: n.updatedAt,
+        })),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${vault.name}-mini_ob-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`已导出「${vault.name}」（${vaultNotes.length} 篇笔记）`);
+}
+
+async function importMarkdownFiles(fileList) {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    let count = 0;
+    let lastId = '';
+    for (const file of files) {
+        const text = await file.text();
+        const path = makeUniquePath(file.name);
+        const now = Date.now();
+        const note = {
+            id: uid(),
+            vaultId: activeVaultId,
+            path,
+            content: text,
+            contentHash: await sha256Hex(text),
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+            remoteVersion: 0,
+            baseContent: null,
+            basePath: null,
+            baseDeletedAt: null,
+            dirty: true,
+        };
+        await db.putNote(note);
+        vaultNotes.push(note);
+        lastId = note.id;
+        count++;
+    }
+    if (count > 0) {
+        linkIndex = buildLinkIndex(vaultNotes);
+        sync?.markDirty();
+        await selectNote(lastId, { recordHistory: true });
+        showToast(`已导入 ${count} 个 Markdown 文件`);
+    }
+}
+
+async function importVaultJson(file) {
+    if (!file) return;
+    let parsed;
+    try {
+        parsed = JSON.parse(await file.text());
+    } catch {
+        showToast('JSON 文件解析失败', 'error');
+        return;
+    }
+    const incoming = Array.isArray(parsed?.notes) ? parsed.notes : [];
+    if (!incoming.length) {
+        showToast('备份中没有可导入的笔记', 'warn');
+        return;
+    }
+    const now = Date.now();
+    const created = [];
+    for (const item of incoming) {
+        if (!item || typeof item.content !== 'string') continue;
+        const path = makeUniquePath(item.path || '导入笔记.md');
+        const note = {
+            id: uid(),
+            vaultId: activeVaultId,
+            path,
+            content: item.content,
+            contentHash: await sha256Hex(item.content),
+            createdAt: Number(item.createdAt) || now,
+            updatedAt: Number(item.updatedAt) || now,
+            deletedAt: null,
+            remoteVersion: 0,
+            baseContent: null,
+            basePath: null,
+            baseDeletedAt: null,
+            dirty: true,
+        };
+        vaultNotes.push(note);
+        created.push(note);
+    }
+    if (created.length) {
+        await db.putNotes(created);
+        linkIndex = buildLinkIndex(vaultNotes);
+        sync?.markDirty();
+        await selectNote(created[0].id, { recordHistory: true });
+        showToast(`已导入 ${created.length} 篇笔记至当前 Vault`);
+    }
+}
+
+/* ---------- Pairing URL Auto-detection (#sync=...) ---------- */
+
+async function checkPairingHash() {
+    const hash = window.location.hash || '';
+    if (!hash.includes('sync=')) return;
+    try {
+        const decoded = await decodePairingCode(hash);
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+        const ok = await askConfirm({
+            title: '检测到云同步配对链接',
+            desc: `是否连接至 ${decoded.endpoint} 并开始同步 mini_ob？`,
+            okText: '立即连接',
+            danger: false,
+        });
+        if (!ok) return;
+        await sync.connect(decoded);
+        showToast('配对成功，已完成首次同步');
+    } catch (err) {
+        showToast(err?.message || '配对链接无效', 'error');
+    }
+}
+
+/* ---------- Version Upgrade Toast & Service Worker ---------- */
+
+function checkVersionUpgrade() {
+    try {
+        const prev = localStorage.getItem(VERSION_KEY);
+        localStorage.setItem(VERSION_KEY, APP_VERSION);
+        if (prev && prev !== APP_VERSION) {
+            showToast(`mini_ob 已更新至 v${APP_VERSION}：${RELEASES[0].note}`, 'info', 4200);
+        }
+    } catch { /* ignore */ }
+}
+
+function registerServiceWorker() {
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    }
+}
+
+/* ---------- Event Wiring ---------- */
+
+function bindEvents() {
+    // Sidebar & Vault controls
+    $('btn-toggle-sidebar').addEventListener('click', () => toggleSidebar());
+    els.sidebarScrim.addEventListener('click', () => toggleSidebar(false));
+    $('btn-vault-menu').addEventListener('click', () => openVaultModal());
+    $('btn-new-note').addEventListener('click', () => createNote());
+    $('btn-empty-new').addEventListener('click', () => createNote());
+    $('btn-quick-open-side').addEventListener('click', () => openSwitcher());
+    $('btn-quick-open-top').addEventListener('click', () => openSwitcher());
+    $('btn-empty-quick').addEventListener('click', () => openSwitcher());
+
+    // History navigation
+    els.btnHistBack.addEventListener('click', () => navigateHistory(-1));
+    els.btnHistFwd.addEventListener('click', () => navigateHistory(1));
+
+    // Sidebar filter
+    els.sidebarFilter.addEventListener('input', () => {
+        filterQuery = els.sidebarFilter.value;
+        els.btnFilterClear.hidden = !filterQuery;
+        renderSidebarTree();
+    });
+    els.btnFilterClear.addEventListener('click', () => {
+        filterQuery = '';
+        els.sidebarFilter.value = '';
+        els.btnFilterClear.hidden = true;
+        renderSidebarTree();
+    });
+
+    // File tree clicks
+    els.fileTree.addEventListener('click', (e) => {
+        const noteBtn = e.target.closest('[data-note-id]');
+        if (noteBtn) {
+            selectNote(noteBtn.dataset.noteId, { recordHistory: true });
+            return;
+        }
+        const folderBtn = e.target.closest('[data-folder-key]');
+        if (folderBtn) {
+            const key = folderBtn.dataset.folderKey;
+            const next = { ...(settings.collapsedFolders || {}) };
+            if (next[key]) delete next[key];
+            else next[key] = true;
+            saveSettingsPatch({ collapsedFolders: next });
+            renderSidebarTree();
+        }
+    });
+
+    // Note title rename
+    els.noteTitleInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            els.noteTitleInput.blur();
+            els.editor.focus();
+        } else if (e.key === 'Escape') {
+            renderTitleBar(getActiveNote());
+            els.noteTitleInput.blur();
+        }
+    });
+    els.noteTitleInput.addEventListener('blur', () => {
+        renameActiveNote(els.noteTitleInput.value);
+    });
+
+    // Mode switcher
+    els.modeSwitch.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-mode]');
+        if (btn) setViewMode(btn.dataset.mode);
+    });
+
+    // Image & delete buttons
+    els.btnInsertImage.addEventListener('click', () => els.imageFileInput.click());
+    $('btn-bar-image').addEventListener('click', () => els.imageFileInput.click());
+    els.imageFileInput.addEventListener('change', async () => {
+        await handleImageFiles(els.imageFileInput.files);
+        els.imageFileInput.value = '';
+    });
+    els.btnDeleteNote.addEventListener('click', () => deleteActiveNote());
+
+    // Mobile format bar
+    $('mobile-format-bar').addEventListener('click', (e) => {
+        const btn = e.target.closest('button');
+        if (!btn) return;
+        if (btn.dataset.wrap) {
+            wrapSelection(btn.dataset.wrap);
+        } else if (btn.dataset.ins) {
+            insertAtCursor(btn.dataset.ins);
+            if (btn.dataset.triggerLink) checkWikilinkTrigger();
+        }
+    });
+
+    // Conflict banner
+    els.btnOpenConflictCopy.addEventListener('click', () => {
+        const info = pendingConflictMap.get(activeNoteId);
+        if (info) selectNote(info.conflictNoteId, { recordHistory: true });
+    });
+    els.btnDismissConflict.addEventListener('click', () => {
+        pendingConflictMap.delete(activeNoteId);
+        renderConflictBanner();
+    });
+
+    // Editor input, smart lists, [[ autocomplete, paste & drag-drop images
+    els.editor.addEventListener('input', () => {
+        scheduleEditorSave();
+        checkWikilinkTrigger();
+    });
+
+    els.editor.addEventListener('click', () => checkWikilinkTrigger());
+    els.editor.addEventListener('blur', () => {
+        setTimeout(() => {
+            if (document.activeElement && els.wikilinkMenu.contains(document.activeElement)) return;
+            hideWikilinkMenu();
+        }, 140);
+    });
+
+    els.editor.addEventListener('keydown', (e) => {
+        // Wikilink popup navigation
+        if (wlState && !els.wikilinkMenu.hidden) {
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                wlState.selected = (wlState.selected + 1) % wlState.items.length;
+                renderWikilinkMenu();
+                return;
+            }
+            if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                wlState.selected = (wlState.selected - 1 + wlState.items.length) % wlState.items.length;
+                renderWikilinkMenu();
+                return;
+            }
+            if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault();
+                applyWikilinkSelection();
+                return;
+            }
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                hideWikilinkMenu();
+                return;
+            }
+        }
+
+        // Editor formatting shortcuts
+        const mod = e.metaKey || e.ctrlKey;
+        if (mod && !e.shiftKey && !e.altKey) {
+            if (e.key.toLowerCase() === 'b') {
+                e.preventDefault();
+                wrapSelection('**');
+                return;
+            }
+            if (e.key.toLowerCase() === 'i') {
+                e.preventDefault();
+                wrapSelection('*');
+                return;
+            }
+        }
+
+        // Tab indent / Shift+Tab outdent
+        if (e.key === 'Tab') {
+            e.preventDefault();
+            const ta = els.editor;
+            const start = ta.selectionStart;
+            const end = ta.selectionEnd;
+            const lineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
+            if (e.shiftKey) {
+                const linePrefix = ta.value.slice(lineStart, lineStart + 2);
+                const removeLen = linePrefix.startsWith('\t') ? 1 : (linePrefix === '  ' ? 2 : (linePrefix.startsWith(' ') ? 1 : 0));
+                if (removeLen > 0) {
+                    ta.value = ta.value.slice(0, lineStart) + ta.value.slice(lineStart + removeLen);
+                    ta.selectionStart = Math.max(lineStart, start - removeLen);
+                    ta.selectionEnd = Math.max(lineStart, end - removeLen);
+                    scheduleEditorSave();
+                }
+            } else {
+                ta.value = ta.value.slice(0, start) + '  ' + ta.value.slice(end);
+                ta.selectionStart = ta.selectionEnd = start + 2;
+                scheduleEditorSave();
+            }
+            return;
+        }
+
+        // Smart Enter list continuation
+        if (e.key === 'Enter' && !e.isComposing && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+            const ta = els.editor;
+            if (ta.selectionStart !== ta.selectionEnd) return;
+            const pos = ta.selectionStart;
+            const lineStart = ta.value.lastIndexOf('\n', pos - 1) + 1;
+            const lineText = ta.value.slice(lineStart, pos);
+
+            const taskM = lineText.match(/^([ \t]*)([-*+])[ \t]+\[[ xX]\][ \t]+(.*)$/);
+            if (taskM) {
+                e.preventDefault();
+                if (!taskM[3].trim()) {
+                    ta.value = ta.value.slice(0, lineStart) + ta.value.slice(pos);
+                    ta.selectionStart = ta.selectionEnd = lineStart;
+                } else {
+                    insertAtCursor(`\n${taskM[1]}${taskM[2]} [ ] `);
+                }
+                scheduleEditorSave();
+                return;
+            }
+            const bulletM = lineText.match(/^([ \t]*)([-*+])[ \t]+(.*)$/);
+            if (bulletM) {
+                e.preventDefault();
+                if (!bulletM[3].trim()) {
+                    ta.value = ta.value.slice(0, lineStart) + ta.value.slice(pos);
+                    ta.selectionStart = ta.selectionEnd = lineStart;
+                } else {
+                    insertAtCursor(`\n${bulletM[1]}${bulletM[2]} `);
+                }
+                scheduleEditorSave();
+                return;
+            }
+            const ordM = lineText.match(/^([ \t]*)(\d+)([.)])[ \t]+(.*)$/);
+            if (ordM) {
+                e.preventDefault();
+                if (!ordM[4].trim()) {
+                    ta.value = ta.value.slice(0, lineStart) + ta.value.slice(pos);
+                    ta.selectionStart = ta.selectionEnd = lineStart;
+                } else {
+                    insertAtCursor(`\n${ordM[1]}${Number(ordM[2]) + 1}${ordM[3]} `);
+                }
+                scheduleEditorSave();
+            }
+        }
+    });
+
+    els.wikilinkMenu.addEventListener('mousedown', (e) => {
+        const opt = e.target.closest('[data-wl-idx]');
+        if (opt) {
+            e.preventDefault();
+            applyWikilinkSelection(Number(opt.dataset.wlIdx));
+        }
+    });
+
+    // Paste image into editor
+    els.editor.addEventListener('paste', (e) => {
+        const items = e.clipboardData?.items;
+        if (!items) return;
+        const imgFiles = [];
+        for (const it of items) {
+            if (it.kind === 'file' && it.type.startsWith('image/')) {
+                const f = it.getAsFile();
+                if (f) imgFiles.push(f);
+            }
+        }
+        if (imgFiles.length) {
+            e.preventDefault();
+            handleImageFiles(imgFiles);
+        }
+    });
+
+    // Drag & drop image onto editor
+    let dragDepth = 0;
+    els.editorWrap.addEventListener('dragenter', (e) => {
+        if ([...(e.dataTransfer?.types || [])].includes('Files')) {
+            dragDepth++;
+            els.dropOverlay.hidden = false;
+        }
+    });
+    els.editorWrap.addEventListener('dragover', (e) => {
+        if ([...(e.dataTransfer?.types || [])].includes('Files')) {
+            e.preventDefault();
+        }
+    });
+    els.editorWrap.addEventListener('dragleave', () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) els.dropOverlay.hidden = true;
+    });
+    els.editorWrap.addEventListener('drop', (e) => {
+        dragDepth = 0;
+        els.dropOverlay.hidden = true;
+        const files = e.dataTransfer?.files;
+        if (files && files.length) {
+            const imgs = [...files].filter(f => f.type.startsWith('image/'));
+            if (imgs.length) {
+                e.preventDefault();
+                handleImageFiles(imgs);
+            }
+        }
+    });
+
+    // Preview interactions: wikilinks, task checkboxes, tags, code copy, image lightbox
+    els.previewBody.addEventListener('click', async (e) => {
+        const wl = e.target.closest('.wikilink');
+        if (wl) {
+            e.preventDefault();
+            const targetId = wl.dataset.noteId;
+            if (targetId && vaultNotes.some(n => n.id === targetId)) {
+                await selectNote(targetId, { recordHistory: true });
+            } else {
+                await openOrCreateByTarget(wl.dataset.wikilink);
+            }
+            return;
+        }
+
+        const cb = e.target.closest('.md-task-cb');
+        if (cb) {
+            const lineIdx = Number(cb.dataset.taskLine);
+            const note = getActiveNote();
+            if (note && Number.isInteger(lineIdx)) {
+                const updated = toggleTaskAtLine(els.editor.value, lineIdx);
+                els.editor.value = updated;
+                await persistEditorContentNow();
+                renderPreview(updated);
+            }
+            return;
+        }
+
+        const tag = e.target.closest('.md-tag');
+        if (tag) {
+            const q = `#${tag.dataset.tag}`;
+            filterQuery = q;
+            els.sidebarFilter.value = q;
+            els.btnFilterClear.hidden = false;
+            if (isMobileLayout()) toggleSidebar(true);
+            else if (!settings.sidebarOpen) toggleSidebar(true);
+            renderSidebarTree();
+            return;
+        }
+
+        const copyBtn = e.target.closest('.md-code-copy');
+        if (copyBtn) {
+            const code = copyBtn.parentElement?.querySelector('code')?.textContent || '';
+            navigator.clipboard?.writeText(code).then(() => showToast('已复制代码')).catch(() => {});
+            return;
+        }
+
+        const img = e.target.closest('.md-img');
+        if (img && img.src) {
+            els.lightboxImg.src = img.src;
+            els.lightbox.hidden = false;
+        }
+    });
+
+    // Backlinks / Outgoing links dock
+    els.btnToggleLinksDock.addEventListener('click', () => {
+        const collapsed = els.linksDock.classList.toggle('is-collapsed');
+        els.btnToggleLinksDock.setAttribute('aria-expanded', String(!collapsed));
+    });
+    els.linksDockBody.addEventListener('click', (e) => {
+        const jumpNote = e.target.closest('[data-jump-note]');
+        if (jumpNote) {
+            selectNote(jumpNote.dataset.jumpNote, { recordHistory: true });
+            return;
+        }
+        const jumpWl = e.target.closest('[data-jump-wikilink]');
+        if (jumpWl) {
+            openOrCreateByTarget(jumpWl.dataset.jumpWikilink);
+        }
+    });
+
+    // Quick Switcher events
+    els.switcherModal.addEventListener('click', (e) => {
+        if (e.target === els.switcherModal) closeSwitcher();
+    });
+    els.switcherInput.addEventListener('input', () => updateSwitcherList(els.switcherInput.value));
+    els.switcherInput.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (switcherItems.length) {
+                switcherSel = (switcherSel + 1) % switcherItems.length;
+                renderSwitcherItems();
+            }
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (switcherItems.length) {
+                switcherSel = (switcherSel - 1 + switcherItems.length) % switcherItems.length;
+                renderSwitcherItems();
+            }
+        } else if (e.key === 'Enter') {
+            e.preventDefault();
+            confirmSwitcherSelection();
+        } else if (e.key === 'Escape') {
+            e.preventDefault();
+            closeSwitcher();
+        }
+    });
+    els.switcherList.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-sw-idx]');
+        if (btn) confirmSwitcherSelection(Number(btn.dataset.swIdx));
+    });
+
+    // Vault Modal events
+    els.vaultModal.addEventListener('click', (e) => {
+        if (e.target === els.vaultModal) { els.vaultModal.hidden = true; return; }
+        const sw = e.target.closest('[data-switch-vault]');
+        if (sw) {
+            els.vaultModal.hidden = true;
+            switchVault(sw.dataset.switchVault);
+            return;
+        }
+        const ren = e.target.closest('[data-rename-vault]');
+        if (ren) { renameVault(ren.dataset.renameVault); return; }
+        const del = e.target.closest('[data-delete-vault]');
+        if (del) { deleteVault(del.dataset.deleteVault); }
+    });
+    els.formNewVault.addEventListener('submit', (e) => {
+        e.preventDefault();
+        createVault(els.newVaultName.value);
+    });
+
+    // Settings Modal & Sync Controls
+    const openSyncOrSyncNow = () => {
+        if (!sync?.isConfigured()) openSettingsModal('sync');
+        else sync.syncNow({ manual: true });
+    };
+    els.btnSyncSide.addEventListener('click', openSyncOrSyncNow);
+    els.btnSyncTop.addEventListener('click', openSyncOrSyncNow);
+    $('btn-settings-side').addEventListener('click', () => openSettingsModal('general'));
+    $('btn-settings-top').addEventListener('click', () => openSettingsModal('general'));
+
+    els.settingsModal.addEventListener('click', (e) => {
+        if (e.target === els.settingsModal) { els.settingsModal.hidden = true; return; }
+        const tab = e.target.closest('[data-tab]');
+        if (tab) switchSettingsTab(tab.dataset.tab);
+    });
+
+    document.querySelectorAll('[data-close-modal]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const target = $(btn.dataset.closeModal);
+            if (target) target.hidden = true;
+        });
+    });
+
+    els.setTheme.addEventListener('change', () => saveSettingsPatch({ theme: els.setTheme.value }));
+    els.setFontSize.addEventListener('change', () => saveSettingsPatch({ fontSize: els.setFontSize.value }));
+    els.setCompress.addEventListener('change', () => saveSettingsPatch({ compressImages: els.setCompress.checked }));
+    els.setBacklinks.addEventListener('change', () => saveSettingsPatch({ showBacklinks: els.setBacklinks.checked }));
+
+    $('btn-export-vault').addEventListener('click', () => exportCurrentVaultJson());
+    $('btn-import-md').addEventListener('click', () => els.mdFileInput.click());
+    $('btn-import-json').addEventListener('click', () => els.jsonFileInput.click());
+    els.mdFileInput.addEventListener('change', async () => {
+        await importMarkdownFiles(els.mdFileInput.files);
+        els.mdFileInput.value = '';
+        refreshSettingsModal();
+    });
+    els.jsonFileInput.addEventListener('change', async () => {
+        await importVaultJson(els.jsonFileInput.files?.[0]);
+        els.jsonFileInput.value = '';
+        refreshSettingsModal();
+    });
+
+    $('btn-sync-connect').addEventListener('click', async () => {
+        const btn = $('btn-sync-connect');
+        btn.disabled = true;
+        btn.textContent = '连接中…';
+        try {
+            await sync.connect({
+                endpoint: els.syncEndpoint.value,
+                token: els.syncToken.value,
+            });
+            images.clearFailedCache();
+            renderPreview();
+            await refreshSettingsModal();
+        } catch (err) {
+            showToast(err?.message || '连接失败', 'error', 4000);
+        } finally {
+            btn.disabled = false;
+            btn.textContent = '测试并连接';
+        }
+    });
+
+    $('btn-sync-pair-import').addEventListener('click', async () => {
+        try {
+            const parsed = await decodePairingCode(els.syncPairInput.value);
+            els.syncEndpoint.value = parsed.endpoint;
+            els.syncToken.value = parsed.token;
+            els.syncPairInput.value = '';
+            showToast('配对码已解析，点击「测试并连接」即可启用');
+        } catch (err) {
+            showToast(err?.message || '配对码解析失败', 'error');
+        }
+    });
+
+    $('btn-sync-manual').addEventListener('click', async () => {
+        await flushPendingSave();
+        await sync.syncNow({ manual: true });
+        await refreshSettingsModal();
+    });
+
+    $('btn-sync-copy-pair').addEventListener('click', async () => {
+        const cfg = sync.getConfig();
+        if (!cfg) return;
+        try {
+            const code = await encodePairingCode(cfg);
+            const url = `${window.location.origin}${window.location.pathname}#sync=${encodeURIComponent(code)}`;
+            await navigator.clipboard.writeText(url);
+            showToast('已复制配对链接，在其他设备打开即可一键连接');
+        } catch {
+            showToast('复制失败，请检查剪贴板权限', 'error');
+        }
+    });
+
+    $('btn-sync-disconnect').addEventListener('click', async () => {
+        const ok = await askConfirm({
+            title: '断开 Cloudflare 云同步？',
+            desc: '本地笔记与图片不受影响；同域名下其他工具共用的配置也会一并清除。',
+            okText: '断开同步',
+            danger: true,
+        });
+        if (!ok) return;
+        sync.disconnect();
+        await refreshSettingsModal();
+        showToast('已断开云同步');
+    });
+
+    // Lightbox & Confirm
+    els.lightbox.addEventListener('click', () => { els.lightbox.hidden = true; });
+    els.confirmCancel.addEventListener('click', () => resolveConfirm(false));
+    els.confirmOk.addEventListener('click', () => resolveConfirm(true));
+    els.confirmModal.addEventListener('click', (e) => {
+        if (e.target === els.confirmModal) resolveConfirm(false);
+    });
+
+    // Global Keyboard Shortcuts
+    window.addEventListener('keydown', async (e) => {
+        if (e.key === 'Escape') {
+            if (!els.lightbox.hidden) { els.lightbox.hidden = true; return; }
+            if (!els.confirmModal.hidden) { resolveConfirm(false); return; }
+            if (!els.switcherModal.hidden) { closeSwitcher(); return; }
+            if (!els.vaultModal.hidden) { els.vaultModal.hidden = true; return; }
+            if (!els.settingsModal.hidden) { els.settingsModal.hidden = true; return; }
+            if (wlState) { hideWikilinkMenu(); return; }
+            return;
+        }
+
+        const mod = e.metaKey || e.ctrlKey;
+        const key = e.key.toLowerCase();
+
+        // Quick Switcher: Cmd/Ctrl + K or O
+        if (mod && !e.shiftKey && !e.altKey && (key === 'k' || key === 'o')) {
+            e.preventDefault();
+            if (els.switcherModal.hidden) openSwitcher();
+            else closeSwitcher();
+            return;
+        }
+
+        // New Note: Cmd/Ctrl + N or Alt + N
+        if ((mod && !e.shiftKey && !e.altKey && key === 'n') || (e.altKey && !mod && !e.shiftKey && key === 'n')) {
+            e.preventDefault();
+            await createNote();
+            return;
+        }
+
+        // Toggle Edit/Split/Preview: Cmd/Ctrl + E
+        if (mod && !e.shiftKey && !e.altKey && key === 'e') {
+            e.preventDefault();
+            if (getActiveNote()) cycleViewMode();
+            return;
+        }
+
+        // Save & Sync: Cmd/Ctrl + S
+        if (mod && !e.shiftKey && !e.altKey && key === 's') {
+            e.preventDefault();
+            await flushPendingSave();
+            if (sync?.isConfigured()) {
+                sync.syncNow({ manual: true });
+            } else {
+                showToast('已保存至本地 IndexedDB');
+            }
+            return;
+        }
+
+        // Toggle Sidebar: Cmd/Ctrl + \
+        if (mod && !e.shiftKey && !e.altKey && e.key === '\\') {
+            e.preventDefault();
+            toggleSidebar();
+            return;
+        }
+
+        // Vault Full-text Search: Cmd/Ctrl + Shift + F
+        if (mod && e.shiftKey && !e.altKey && key === 'f') {
+            e.preventDefault();
+            if (isMobileLayout()) toggleSidebar(true);
+            else if (!settings.sidebarOpen) toggleSidebar(true);
+            els.sidebarFilter.focus();
+            els.sidebarFilter.select();
+            return;
+        }
+
+        // History Back / Forward: Alt + ArrowLeft / ArrowRight
+        if (e.altKey && !mod && !e.shiftKey && e.key === 'ArrowLeft') {
+            e.preventDefault();
+            navigateHistory(-1);
+            return;
+        }
+        if (e.altKey && !mod && !e.shiftKey && e.key === 'ArrowRight') {
+            e.preventDefault();
+            navigateHistory(1);
+        }
+    });
+
+    window.addEventListener('resize', () => applyGlobalSettingsToDom());
+    window.addEventListener('beforeunload', () => {
+        if (saveTimer) persistEditorContentNow();
+    });
+}
+
+/* ---------- Bootstrap ---------- */
+
+async function init() {
+    applyGlobalSettingsToDom();
+    bindEvents();
+    registerServiceWorker();
+    checkVersionUpgrade();
+
+    await ensureDefaultVault();
+    activeVaultId = settings.activeVaultId || vaults[0].id;
+    await reloadVaultsAndNotes();
+    if (activeNoteId) pushNavHistory(activeNoteId);
+
+    sync = createMiniObSync({
+        db,
+        onStatusChange: (status) => updateSyncButtons(status),
+        onToast: (msg, kind) => showToast(msg, kind),
+        onConflict: (conflicts) => {
+            for (const c of conflicts) {
+                pendingConflictMap.set(c.originalId, {
+                    conflictNoteId: c.conflictNote.id,
+                    conflictPath: c.conflictNote.path,
+                });
+            }
+            renderConflictBanner();
+        },
+        onDataChanged: async () => {
+            images.clearFailedCache();
+            await reloadVaultsAndNotes({ preserveEditorIfUnchanged: true });
+        },
+    });
+
+    await sync.start();
+    await checkPairingHash();
+}
+
+init().catch(err => {
+    console.error('mini_ob init failed:', err);
+    showToast(`初始化失败：${err?.message || err}`, 'error', 5000);
+});

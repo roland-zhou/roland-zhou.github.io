@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+    <meta name="theme-color" content="#f8f6f2" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#161618" media="(prefers-color-scheme: dark)">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="mini_ob">
+    <title>mini_ob</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <link rel="stylesheet" href="./style.css?v=1.0.0">
+    <script type="module" src="./app.js?v=1.0.0"></script>
+</head>
+<body>
+    <svg class="sprite" aria-hidden="true">
+        <symbol id="i-sidebar" viewBox="0 0 24 24">
+            <rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/>
+            <path d="M9.5 4.5v15"/>
+        </symbol>
+        <symbol id="i-vault" viewBox="0 0 24 24">
+            <path d="M12 3 4.5 7.2v9.6L12 21l7.5-4.2V7.2Z"/>
+            <path d="M12 12 4.5 7.2M12 12l7.5-4.8M12 12v9"/>
+        </symbol>
+        <symbol id="i-chevron-down" viewBox="0 0 24 24">
+            <path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>
+        </symbol>
+        <symbol id="i-chevron-right" viewBox="0 0 24 24">
+            <path d="m9.5 6.5 5.5 5.5-5.5 5.5"/>
+        </symbol>
+        <symbol id="i-plus" viewBox="0 0 24 24">
+            <path d="M12 5v14M5 12h14"/>
+        </symbol>
+        <symbol id="i-search" viewBox="0 0 24 24">
+            <circle cx="11" cy="11" r="6.5"/>
+            <path d="m16 16 4 4"/>
+        </symbol>
+        <symbol id="i-file" viewBox="0 0 24 24">
+            <path d="M6.5 3.5h7.5l4 4v13h-11.5z"/>
+            <path d="M14 3.5v4h4"/>
+        </symbol>
+        <symbol id="i-folder" viewBox="0 0 24 24">
+            <path d="M3.5 7.5a2 2 0 0 1 2-2h4.2l2 2H18.5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>
+        </symbol>
+        <symbol id="i-back" viewBox="0 0 24 24">
+            <path d="m14.5 6.5-5.5 5.5 5.5 5.5"/>
+        </symbol>
+        <symbol id="i-forward" viewBox="0 0 24 24">
+            <path d="m9.5 6.5 5.5 5.5-5.5 5.5"/>
+        </symbol>
+        <symbol id="i-edit" viewBox="0 0 24 24">
+            <path d="M14.5 5.5l4 4M4.5 19.5l1-4.5L16 4.5a1.4 1.4 0 0 1 2 0l1.5 1.5a1.4 1.4 0 0 1 0 2L9 18.5z"/>
+        </symbol>
+        <symbol id="i-split" viewBox="0 0 24 24">
+            <rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/>
+            <path d="M12 4.5v15"/>
+        </symbol>
+        <symbol id="i-eye" viewBox="0 0 24 24">
+            <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/>
+            <circle cx="12" cy="12" r="2.7"/>
+        </symbol>
+        <symbol id="i-image" viewBox="0 0 24 24">
+            <rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/>
+            <circle cx="9" cy="9.5" r="1.5"/>
+            <path d="m20.5 15.5-4.5-4.5-6 6-2.5-2.5-4 4"/>
+        </symbol>
+        <symbol id="i-link" viewBox="0 0 24 24">
+            <path d="M10 13.5a4.5 4.5 0 0 0 6.4.4l2.5-2.5a4.5 4.5 0 0 0-6.4-6.4l-1.3 1.3"/>
+            <path d="M14 10.5a4.5 4.5 0 0 0-6.4-.4L5.1 12.6a4.5 4.5 0 0 0 6.4 6.4l1.3-1.3"/>
+        </symbol>
+        <symbol id="i-trash" viewBox="0 0 24 24">
+            <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 12.5h9.4L17.5 7M10 11v5M14 11v5"/>
+        </symbol>
+        <symbol id="i-cloud" viewBox="0 0 24 24">
+            <path d="M7.5 18h9.8a3.7 3.7 0 0 0 .5-7.35A5.3 5.3 0 0 0 7.4 9.2 4.2 4.2 0 0 0 7.5 18Z"/>
+        </symbol>
+        <symbol id="i-cloud-check" viewBox="0 0 24 24">
+            <path d="M7.5 18h9.8a3.7 3.7 0 0 0 .5-7.35A5.3 5.3 0 0 0 7.4 9.2 4.2 4.2 0 0 0 7.5 18Z"/>
+            <path d="m9.5 13.5 1.7 1.7 3.5-3.7"/>
+        </symbol>
+        <symbol id="i-cloud-up" viewBox="0 0 24 24">
+            <path d="M7.5 18h9.8a3.7 3.7 0 0 0 .5-7.35A5.3 5.3 0 0 0 7.4 9.2 4.2 4.2 0 0 0 7.5 18Z"/>
+            <path d="M12 15.5v-4.5M9.8 13 12 10.8 14.2 13"/>
+        </symbol>
+        <symbol id="i-cloud-off" viewBox="0 0 24 24">
+            <path d="M7.5 18h9.8a3.7 3.7 0 0 0 .5-7.35A5.3 5.3 0 0 0 7.4 9.2 4.2 4.2 0 0 0 7.5 18Z"/>
+            <path d="m4 4 16 16"/>
+        </symbol>
+        <symbol id="i-cloud-alert" viewBox="0 0 24 24">
+            <path d="M7.5 18h9.8a3.7 3.7 0 0 0 .5-7.35A5.3 5.3 0 0 0 7.4 9.2 4.2 4.2 0 0 0 7.5 18Z"/>
+            <path d="M12 10.5v3M12 15.8h.01"/>
+        </symbol>
+        <symbol id="i-sync" viewBox="0 0 24 24">
+            <path d="M20 12a8 8 0 0 0-13.7-5.6L4.5 8.2M4.5 4.5v3.7h3.7"/>
+            <path d="M4 12a8 8 0 0 0 13.7 5.6l1.8-1.8M19.5 19.5v-3.7h-3.7"/>
+        </symbol>
+        <symbol id="i-settings" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+        </symbol>
+        <symbol id="i-close" viewBox="0 0 24 24">
+            <path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/>
+        </symbol>
+        <symbol id="i-download" viewBox="0 0 24 24">
+            <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 18.5h14"/>
+        </symbol>
+        <symbol id="i-upload" viewBox="0 0 24 24">
+            <path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 18.5h14"/>
+        </symbol>
+    </svg>
+
+    <div class="app" id="app">
+        <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+
+        <!-- Left Sidebar -->
+        <aside class="sidebar" id="sidebar" aria-label="笔记库与文件列表">
+            <div class="sidebar-top">
+                <button type="button" class="vault-trigger" id="btn-vault-menu" title="切换或管理 Vault">
+                    <span class="vault-icon"><svg><use href="#i-vault"/></svg></span>
+                    <span class="vault-name" id="vault-name">默认库</span>
+                    <svg class="vault-caret"><use href="#i-chevron-down"/></svg>
+                </button>
+                <div class="sidebar-actions">
+                    <button type="button" class="icon-btn" id="btn-new-note" title="新建笔记 (⌘N / ⌥N)" aria-label="新建笔记">
+                        <svg><use href="#i-plus"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn" id="btn-quick-open-side" title="快速打开 / 创建 (⌘K / ⌘O)" aria-label="快速打开">
+                        <svg><use href="#i-search"/></svg>
+                    </button>
+                </div>
+            </div>
+
+            <div class="sidebar-filter-wrap">
+                <svg class="filter-icon"><use href="#i-search"/></svg>
+                <input type="search" class="sidebar-filter" id="sidebar-filter" placeholder="过滤文件名或全文… (⇧⌘F)" autocomplete="off" spellcheck="false">
+                <button type="button" class="filter-clear" id="btn-filter-clear" aria-label="清除搜索" hidden>
+                    <svg><use href="#i-close"/></svg>
+                </button>
+            </div>
+
+            <nav class="file-tree" id="file-tree" aria-label="文件树"></nav>
+
+            <footer class="sidebar-footer">
+                <button type="button" class="sync-pill" id="btn-sync-side" data-state="unconfigured" title="云同步">
+                    <svg id="sync-icon-side"><use href="#i-cloud"/></svg>
+                    <span class="sync-pill-text" id="sync-text-side">云同步</span>
+                </button>
+                <button type="button" class="icon-btn" id="btn-settings-side" title="全局设置与云同步" aria-label="全局设置">
+                    <svg><use href="#i-settings"/></svg>
+                </button>
+            </footer>
+        </aside>
+
+        <!-- Main Workspace -->
+        <div class="main-col">
+            <header class="topbar">
+                <div class="topbar-left">
+                    <button type="button" class="icon-btn" id="btn-toggle-sidebar" title="展开/收起侧栏 (⌘\)" aria-label="侧栏">
+                        <svg><use href="#i-sidebar"/></svg>
+                    </button>
+                    <div class="nav-history">
+                        <button type="button" class="icon-btn" id="btn-hist-back" title="后退 (⌥←)" aria-label="后退" disabled>
+                            <svg><use href="#i-back"/></svg>
+                        </button>
+                        <button type="button" class="icon-btn" id="btn-hist-fwd" title="前进 (⌥→)" aria-label="前进" disabled>
+                            <svg><use href="#i-forward"/></svg>
+                        </button>
+                    </div>
+                    <div class="note-path-bar" id="note-path-bar" hidden>
+                        <span class="note-folder-crumb" id="note-folder-crumb"></span>
+                        <input type="text" class="note-title-input" id="note-title-input" aria-label="笔记名称与路径" placeholder="笔记名称" spellcheck="false">
+                    </div>
+                </div>
+
+                <div class="topbar-right">
+                    <div class="mode-switch" id="mode-switch" role="group" aria-label="视图模式" hidden>
+                        <button type="button" class="mode-btn" data-mode="edit" title="编辑 (⌘E)"><svg><use href="#i-edit"/></svg><span>编辑</span></button>
+                        <button type="button" class="mode-btn mode-split-btn" data-mode="split" title="分栏预览"><svg><use href="#i-split"/></svg><span>分栏</span></button>
+                        <button type="button" class="mode-btn" data-mode="preview" title="阅读 (⌘E)"><svg><use href="#i-eye"/></svg><span>阅读</span></button>
+                    </div>
+                    <button type="button" class="icon-btn" id="btn-insert-image" title="上传/插入图片" aria-label="插入图片" hidden>
+                        <svg><use href="#i-image"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn" id="btn-delete-note" title="删除当前笔记" aria-label="删除当前笔记" hidden>
+                        <svg><use href="#i-trash"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn top-quick-btn" id="btn-quick-open-top" title="快速打开或创建 (⌘K / ⌘O)" aria-label="快速打开或创建">
+                        <svg><use href="#i-search"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn top-sync-btn" id="btn-sync-top" data-state="unconfigured" title="云同步" aria-label="云同步">
+                        <svg id="sync-icon-top"><use href="#i-cloud"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn" id="btn-settings-top" title="全局设置" aria-label="全局设置">
+                        <svg><use href="#i-settings"/></svg>
+                    </button>
+                </div>
+            </header>
+
+            <!-- Conflict notice banner (shown when current note had an overlapping offline conflict) -->
+            <div class="conflict-banner" id="conflict-banner" hidden>
+                <span class="conflict-banner-msg" id="conflict-banner-msg"></span>
+                <div class="conflict-banner-actions">
+                    <button type="button" class="mini-btn accent" id="btn-open-conflict-copy">打开冲突副本</button>
+                    <button type="button" class="mini-btn ghost" id="btn-dismiss-conflict">知道了</button>
+                </div>
+            </div>
+
+            <!-- Empty Workspace State -->
+            <section class="empty-state" id="empty-state" hidden>
+                <div class="empty-card">
+                    <div class="empty-logo"><svg><use href="#i-vault"/></svg></div>
+                    <h2>mini_ob</h2>
+                    <p>极简离线 Markdown 笔记库，支持 <code>[[双链]]</code>、图片上传、多 Vault 隔离与 Cloudflare 增量云同步。</p>
+                    <div class="empty-actions">
+                        <button type="button" class="btn primary" id="btn-empty-new">新建笔记</button>
+                        <button type="button" class="btn ghost" id="btn-empty-quick">快速打开 / 创建 (⌘K)</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Workspace Editor + Preview -->
+            <main class="workspace" id="workspace" data-mode="split" hidden>
+                <div class="panes" id="panes">
+                    <section class="pane editor-pane" id="editor-pane">
+                        <div class="mobile-format-bar" id="mobile-format-bar" aria-label="快捷格式">
+                            <button type="button" data-ins="# ">H1</button>
+                            <button type="button" data-ins="## ">H2</button>
+                            <button type="button" data-wrap="**">加粗</button>
+                            <button type="button" data-ins="- [ ] ">待办</button>
+                            <button type="button" data-ins="[[" data-trigger-link="1">[[双链]]</button>
+                            <button type="button" data-ins="`">代码</button>
+                            <button type="button" id="btn-bar-image">图片</button>
+                        </div>
+                        <div class="editor-wrap" id="editor-wrap">
+                            <textarea
+                                id="editor"
+                                class="editor"
+                                placeholder="开始写作… 支持 Markdown、[[双链]]，直接粘贴或拖入图片"
+                                spellcheck="false"
+                            ></textarea>
+                            <div class="drop-overlay" id="drop-overlay" hidden>松开以插入图片</div>
+                            <div class="wikilink-menu" id="wikilink-menu" role="listbox" hidden></div>
+                        </div>
+                    </section>
+
+                    <section class="pane preview-pane" id="preview-pane">
+                        <article class="markdown-body" id="preview-body"></article>
+                    </section>
+                </div>
+
+                <!-- Backlinks & Outgoing Links Footer -->
+                <section class="links-dock" id="links-dock">
+                    <div class="links-dock-head">
+                        <button type="button" class="links-dock-toggle" id="btn-toggle-links-dock" aria-expanded="true">
+                            <svg class="dock-chevron"><use href="#i-chevron-down"/></svg>
+                            <svg><use href="#i-link"/></svg>
+                            <span id="links-dock-title">反向链接 (0) · 出链 (0)</span>
+                        </button>
+                        <span class="note-meta-stat" id="note-meta-stat"></span>
+                    </div>
+                    <div class="links-dock-body" id="links-dock-body"></div>
+                </section>
+            </main>
+        </div>
+    </div>
+
+    <!-- Quick Switcher Modal (Cmd/Ctrl + K or O) -->
+    <div class="modal-backdrop" id="switcher-modal" hidden>
+        <div class="switcher-dialog" role="dialog" aria-modal="true" aria-label="快速打开或创建笔记">
+            <div class="switcher-input-row">
+                <svg><use href="#i-search"/></svg>
+                <input type="text" id="switcher-input" placeholder="输入笔记名或 文件夹/笔记名 打开或创建…" autocomplete="off" spellcheck="false">
+                <kbd>ESC</kbd>
+            </div>
+            <div class="switcher-list" id="switcher-list" role="listbox"></div>
+            <div class="switcher-hint">
+                <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+                <span><kbd>↵</kbd> 打开 / 创建</span>
+                <span>支持 <code>目录/笔记名</code></span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Vault Manager Modal -->
+    <div class="modal-backdrop" id="vault-modal" hidden>
+        <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="vault-modal-title">
+            <header class="dialog-head">
+                <h3 id="vault-modal-title">管理 Vault（多库隔离）</h3>
+                <button type="button" class="icon-btn" data-close-modal="vault-modal" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+            </header>
+            <div class="dialog-body">
+                <p class="dialog-desc">每个 Vault 独立隔离笔记、文件夹与双链索引；界面主题与云同步配置全局共享一份。</p>
+                <div class="vault-list" id="vault-list"></div>
+                <form class="inline-form" id="form-new-vault">
+                    <input type="text" id="new-vault-name" placeholder="新建 Vault 名称（如：工作、读书）" maxlength="40" autocomplete="off">
+                    <button type="submit" class="btn primary">创建 Vault</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Global Settings & Cloud Sync Modal -->
+    <div class="modal-backdrop" id="settings-modal" hidden>
+        <div class="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+            <header class="dialog-head">
+                <h3 id="settings-modal-title">全局设置 <span class="ver-badge" id="app-version"></span></h3>
+                <button type="button" class="icon-btn" data-close-modal="settings-modal" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+            </header>
+            <nav class="settings-tabs" role="tablist">
+                <button type="button" class="tab-btn is-active" data-tab="general" role="tab">通用与数据</button>
+                <button type="button" class="tab-btn" data-tab="sync" role="tab">Cloudflare 同步</button>
+                <button type="button" class="tab-btn" data-tab="shortcuts" role="tab">快捷键</button>
+            </nav>
+            <div class="dialog-body settings-body">
+                <!-- General Tab -->
+                <div class="tab-panel" data-panel="general">
+                    <div class="setting-row">
+                        <div>
+                            <div class="setting-label">外观主题</div>
+                            <div class="setting-sub">所有 Vault 共用一份全局偏好</div>
+                        </div>
+                        <select id="set-theme" class="select-input">
+                            <option value="auto">跟随系统</option>
+                            <option value="light">浅色纸感</option>
+                            <option value="dark">深色暗调</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <div>
+                            <div class="setting-label">正文与编辑字号</div>
+                            <div class="setting-sub">调整 Markdown 编辑与预览大小</div>
+                        </div>
+                        <select id="set-fontsize" class="select-input">
+                            <option value="sm">紧凑 (14px)</option>
+                            <option value="md">标准 (15px)</option>
+                            <option value="lg">舒适 (17px)</option>
+                        </select>
+                    </div>
+                    <div class="setting-row">
+                        <div>
+                            <div class="setting-label">上传图片自动压缩</div>
+                            <div class="setting-sub">超 350 KB 或 1920px 大图自动转 WebP/JPEG，节省流量与存储</div>
+                        </div>
+                        <label class="switch">
+                            <input type="checkbox" id="set-compress">
+                            <span class="switch-track"></span>
+                        </label>
+                    </div>
+                    <div class="setting-row">
+                        <div>
+                            <div class="setting-label">显示双链与反向链接栏</div>
+                            <div class="setting-sub">在笔记底部展示反向链接与出链</div>
+                        </div>
+                        <label class="switch">
+                            <input type="checkbox" id="set-backlinks">
+                            <span class="switch-track"></span>
+                        </label>
+                    </div>
+
+                    <div class="setting-section-title">本地 IndexedDB 存储与导入导出</div>
+                    <div class="stats-box" id="local-stats-box">加载中…</div>
+                    <div class="setting-btn-row">
+                        <button type="button" class="btn ghost" id="btn-import-md">
+                            <svg><use href="#i-upload"/></svg>导入 .md 文件
+                        </button>
+                        <button type="button" class="btn ghost" id="btn-export-vault">
+                            <svg><use href="#i-download"/></svg>导出当前 Vault (JSON)
+                        </button>
+                        <button type="button" class="btn ghost" id="btn-import-json">
+                            <svg><use href="#i-upload"/></svg>导入 JSON 备份
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Cloud Sync Tab -->
+                <div class="tab-panel" data-panel="sync" hidden>
+                    <div class="sync-status-card" id="sync-status-card"></div>
+
+                    <div id="sync-connect-form" class="sync-form">
+                        <p class="dialog-desc">
+                            复用现有 <code>roland-tools-sync</code> Cloudflare Worker（D1 增量同步笔记 + R2/D1 内容寻址存储图片）。同域名下若已配置 MyList/MyMind 同步，此处会自动继承配置。
+                        </p>
+                        <label class="field">
+                            <span>Worker 地址</span>
+                            <input type="url" id="sync-endpoint" placeholder="https://roland-tools-sync.xxx.workers.dev" autocomplete="off">
+                        </label>
+                        <label class="field">
+                            <span>访问密钥 (SYNC_TOKEN)</span>
+                            <input type="password" id="sync-token" placeholder="Bearer Token" autocomplete="off">
+                        </label>
+                        <div class="setting-btn-row">
+                            <button type="button" class="btn primary" id="btn-sync-connect">测试并连接</button>
+                        </div>
+                        <div class="divider-label">或粘贴配对链接 / 配对码</div>
+                        <div class="inline-form">
+                            <input type="text" id="sync-pair-input" placeholder="粘贴 CSYNC1:... 或配对链接" autocomplete="off">
+                            <button type="button" class="btn ghost" id="btn-sync-pair-import">解析填入</button>
+                        </div>
+                    </div>
+
+                    <div id="sync-connected-actions" class="sync-connected-actions" hidden>
+                        <div class="setting-btn-row">
+                            <button type="button" class="btn primary" id="btn-sync-manual">
+                                <svg><use href="#i-sync"/></svg>立即同步
+                            </button>
+                            <button type="button" class="btn ghost" id="btn-sync-copy-pair">复制配对链接</button>
+                            <button type="button" class="btn danger-ghost" id="btn-sync-disconnect">断开同步</button>
+                        </div>
+                        <p class="dialog-desc small">
+                            离线时所有笔记与图片均保存在本地 IndexedDB；联网后自动按单调序列号增量拉取、对非重叠行执行三路自动合并，仅在修改同一行发生重叠时保留远端并生成本地「冲突副本」，零数据丢失。
+                        </p>
+                    </div>
+                </div>
+
+                <!-- Shortcuts Tab -->
+                <div class="tab-panel" data-panel="shortcuts" hidden>
+                    <div class="shortcut-list">
+                        <div class="shortcut-row"><span>快速打开 / 创建笔记</span><span><kbd>⌘/Ctrl</kbd> <kbd>K</kbd> 或 <kbd>O</kbd></span></div>
+                        <div class="shortcut-row"><span>新建笔记</span><span><kbd>⌥/Alt</kbd> <kbd>N</kbd> 或 <kbd>⌘/Ctrl</kbd> <kbd>N</kbd></span></div>
+                        <div class="shortcut-row"><span>切换编辑 / 分栏 / 阅读</span><span><kbd>⌘/Ctrl</kbd> <kbd>E</kbd></span></div>
+                        <div class="shortcut-row"><span>立即保存并触发云同步</span><span><kbd>⌘/Ctrl</kbd> <kbd>S</kbd></span></div>
+                        <div class="shortcut-row"><span>展开 / 收起左侧边栏</span><span><kbd>⌘/Ctrl</kbd> <kbd>\</kbd></span></div>
+                        <div class="shortcut-row"><span>在当前 Vault 中全文搜索</span><span><kbd>⇧</kbd> <kbd>⌘/Ctrl</kbd> <kbd>F</kbd></span></div>
+                        <div class="shortcut-row"><span>历史记录后退 / 前进</span><span><kbd>⌥/Alt</kbd> <kbd>←</kbd> / <kbd>→</kbd></span></div>
+                        <div class="shortcut-row"><span>编辑器内双链自动补全</span><span>输入 <code>[[</code></span></div>
+                        <div class="shortcut-row"><span>编辑器内加粗 / 斜体</span><span><kbd>⌘/Ctrl</kbd> <kbd>B</kbd> / <kbd>I</kbd></span></div>
+                        <div class="shortcut-row"><span>粘贴或拖拽插入图片</span><span><kbd>⌘/Ctrl</kbd> <kbd>V</kbd> / 拖入编辑器</span></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Image Lightbox -->
+    <div class="lightbox" id="lightbox" hidden>
+        <img id="lightbox-img" alt="图片预览">
+    </div>
+
+    <!-- Confirm Dialog -->
+    <div class="modal-backdrop" id="confirm-modal" hidden>
+        <div class="dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+            <h3 id="confirm-title"></h3>
+            <p class="dialog-desc" id="confirm-desc"></p>
+            <div class="confirm-actions">
+                <button type="button" class="btn ghost" id="confirm-cancel">取消</button>
+                <button type="button" class="btn danger" id="confirm-ok">确认</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast -->
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden>
+        <span id="toast-msg"></span>
+    </div>
+
+    <!-- Hidden File Inputs -->
+    <input type="file" id="image-file-input" accept="image/*" multiple hidden>
+    <input type="file" id="md-file-input" accept=".md,.markdown,text/markdown,text/plain" multiple hidden>
+    <input type="file" id="json-file-input" accept=".json,application/json" hidden>
+</body>
+</html>

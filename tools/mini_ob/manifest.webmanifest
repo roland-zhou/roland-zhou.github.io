@@ -1,0 +1,18 @@
+{
+    "id": "./",
+    "name": "mini_ob",
+    "short_name": "mini_ob",
+    "description": "极简离线 Markdown 笔记库，支持双链、图片上传、多 Vault 与 Cloudflare 增量同步",
+    "lang": "zh-CN",
+    "start_url": "./",
+    "scope": "./",
+    "display": "standalone",
+    "theme_color": "#f8f6f2",
+    "background_color": "#f8f6f2",
+    "icons": [
+        { "src": "./apple-touch-icon.png", "sizes": "180x180", "type": "image/png" },
+        { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" },
+        { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png" },
+        { "src": "./favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+    ]
+}
