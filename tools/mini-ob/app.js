@@ -51,6 +51,7 @@ import {
 } from './history.js';
 
 const RELEASES = [
+    { version: '1.5.0', note: '支持设置新建笔记默认目录（类似 Obsidian：Vault 根目录 / 当前文件所在目录 / 指定目录，且支持目录右键一键设为默认目录）；修复 macOS 下 ⌥N 死键导致无法新建笔记的问题，并新增 ⌥⌘N / Ctrl+Alt+N 快捷新建' },
     { version: '1.4.1', note: '删除笔记或文件夹时，确认框改为就近弹出在右键菜单或操作按钮附近，减少鼠标移动距离' },
     { version: '1.4.0', note: '新增笔记历史版本与最近删除（回收站）功能：自动记录编辑快照、大幅删减/删除/同步覆写前自动备份，支持逐行对比当前版本、预览、一键恢复或另存副本，并支持 Cloudflare 云端历史版本存档' },
     { version: '1.3.1', note: '双链升级为 Obsidian 风格全局最短文件名引用：唯一文件名直接用 [[文件名]]，多目录同名冲突时自动将既有 [[文件名]] 升级为 [[路径|文件名]]；并禁止文件名与目录名使用 / \\ | [ ] # ^ 等冲突字符' },
@@ -176,6 +177,11 @@ const els = {
     setFontSize: $('set-fontsize'),
     setCompress: $('set-compress'),
     setBacklinks: $('set-backlinks'),
+    setNewNoteLocation: $('set-new-note-location'),
+    setNewNoteLocSub: $('set-new-note-loc-sub'),
+    setNewNoteFolderRow: $('set-new-note-folder-row'),
+    setNewNoteFolder: $('set-new-note-folder'),
+    newNoteFolderOptions: $('new-note-folder-options'),
     localStatsBox: $('local-stats-box'),
     syncStatusCard: $('sync-status-card'),
     syncConnectForm: $('sync-connect-form'),
@@ -767,6 +773,68 @@ function removeExplicitFolderTree(folderPath, vaultId = activeVaultId) {
     setVaultExplicitFolders(kept, vaultId);
 }
 
+function getVaultNewNoteConfig(vaultId = activeVaultId) {
+    const raw = settings.newNoteLocationByVault?.[vaultId];
+    const mode = raw?.mode === 'current' || raw?.mode === 'folder' ? raw.mode : 'root';
+    const folder = normalizeFolderPath(raw?.folder || '');
+    return { mode, folder };
+}
+
+function setVaultNewNoteConfig(patch, vaultId = activeVaultId) {
+    if (!vaultId) return;
+    const prev = getVaultNewNoteConfig(vaultId);
+    const mode = patch?.mode === 'root' || patch?.mode === 'current' || patch?.mode === 'folder'
+        ? patch.mode
+        : prev.mode;
+    const folder = patch && Object.prototype.hasOwnProperty.call(patch, 'folder')
+        ? normalizeFolderPath(patch.folder || '')
+        : prev.folder;
+    const nextMap = { ...(settings.newNoteLocationByVault || {}) };
+    if (mode === 'root' && !folder) {
+        delete nextMap[vaultId];
+    } else {
+        nextMap[vaultId] = { mode, folder };
+    }
+    saveSettingsPatch({ newNoteLocationByVault: nextMap });
+}
+
+function resolveDefaultNewNoteFolder(vaultId = activeVaultId) {
+    const cfg = getVaultNewNoteConfig(vaultId);
+    if (cfg.mode === 'current') {
+        const active = getActiveNote();
+        return active ? noteFolder(active.path) : '';
+    }
+    if (cfg.mode === 'folder') {
+        return cfg.folder ? resolveExistingFolderCasing(cfg.folder) : '';
+    }
+    return '';
+}
+
+function syncNewNoteFolderControls() {
+    if (!els.setNewNoteLocation) return;
+    const cfg = getVaultNewNoteConfig(activeVaultId);
+    const activeVault = vaults.find(v => v.id === activeVaultId);
+    if (els.setNewNoteLocSub) {
+        const vName = activeVault?.name || '当前库';
+        els.setNewNoteLocSub.textContent = `控制当前 Vault（${vName}）新建笔记时的默认存放目录`;
+    }
+    els.setNewNoteLocation.value = cfg.mode;
+    if (els.setNewNoteFolderRow) {
+        els.setNewNoteFolderRow.hidden = cfg.mode !== 'folder';
+    }
+    if (els.setNewNoteFolder && document.activeElement !== els.setNewNoteFolder) {
+        els.setNewNoteFolder.value = cfg.folder;
+    }
+    if (els.newNoteFolderOptions) {
+        const folders = collectAllFolderPaths().sort((a, b) =>
+            a.localeCompare(b, 'zh-CN', { numeric: true, sensitivity: 'base' })
+        );
+        els.newNoteFolderOptions.innerHTML = folders
+            .map(f => `<option value="${escapeHtml(f)}"></option>`)
+            .join('');
+    }
+}
+
 function resolveExistingFolderCasing(rawFolderPath) {
     const clean = normalizeFolderPath(rawFolderPath);
     if (!clean) return '';
@@ -857,7 +925,7 @@ async function disambiguateExistingOwnerInVault(existingOwnerPath, excludeNoteId
     };
 }
 
-async function createNote(rawName = '', initialContent = null, { announceCreate = false } = {}) {
+async function createNote(rawName = '', initialContent = null, { announceCreate = false, folder = null } = {}) {
     await flushPendingSave();
     const rawTrimmed = rawName.trim() || `未命名笔记`;
     let baseName = rawTrimmed;
@@ -866,6 +934,13 @@ async function createNote(rawName = '', initialContent = null, { announceCreate 
         const f = noteFolder(normalized);
         const base = noteDisplayName(normalized);
         baseName = f ? `${resolveExistingFolderCasing(f)}/${base}` : base;
+    } else {
+        const targetFolder = folder !== null
+            ? normalizeFolderPath(folder)
+            : resolveDefaultNewNoteFolder();
+        if (targetFolder) {
+            baseName = `${resolveExistingFolderCasing(targetFolder)}/${rawTrimmed}`;
+        }
     }
     const path = makeUniquePath(baseName);
     const title = noteDisplayName(path);
@@ -1565,6 +1640,15 @@ async function renameOrMoveFolder(oldFolderPath, rawNextFolder, { toastPrefix = 
     if (collapsedChanged) {
         saveSettingsPatch({ collapsedFolders: nextCollapsed });
     }
+    const curNewNoteCfg = getVaultNewNoteConfig(activeVaultId);
+    if (curNewNoteCfg.folder) {
+        const cfgLower = curNewNoteCfg.folder.toLowerCase();
+        if (cfgLower === oldLower) {
+            setVaultNewNoteConfig({ folder: nextFolder }, activeVaultId);
+        } else if (cfgLower.startsWith(oldPrefixLower)) {
+            setVaultNewNoteConfig({ folder: `${nextFolder}${curNewNoteCfg.folder.slice(cleanOld.length)}` }, activeVaultId);
+        }
+    }
     expandFolderPath(nextFolder, { includeSelf: false });
 
     if (moves.length) {
@@ -1960,6 +2044,10 @@ function renderSidebarTree() {
     }
 
     const tree = buildFolderTree(vaultNotes, explicitFolders);
+    const newNoteCfg = getVaultNewNoteConfig(activeVaultId);
+    const defaultFolderLower = newNoteCfg.mode === 'folder' && newNoteCfg.folder
+        ? newNoteCfg.folder.toLowerCase()
+        : '';
 
     const renderChildrenHtml = (node) => {
         const parts = [];
@@ -1967,6 +2055,7 @@ function renderSidebarTree() {
             const key = `${activeVaultId}/${folder.path}`;
             const collapsed = Boolean(settings.collapsedFolders?.[key]);
             const isEmpty = folder.sortedFolders.length === 0 && folder.notes.length === 0;
+            const isDefaultNewFolder = defaultFolderLower && folder.path.toLowerCase() === defaultFolderLower;
             const folderIcon = collapsed ? '#i-folder' : '#i-folder-open';
             const childrenHtml = collapsed
                 ? ''
@@ -1981,6 +2070,7 @@ function renderSidebarTree() {
                         <svg class="folder-chevron"><use href="#i-chevron-right"/></svg>
                         <svg class="folder-ico"><use href="${folderIcon}"/></svg>
                         <span class="tree-label">${escapeHtml(folder.name)}</span>
+                        ${isDefaultNewFolder ? '<span class="tree-default-badge" title="新笔记默认目录">默认</span>' : ''}
                         <button type="button" class="tree-more-btn" data-folder-menu="${escapeHtml(folder.path)}" title="文件夹操作" aria-label="文件夹操作"><svg><use href="#i-more"/></svg></button>
                     </div>
                     ${childrenHtml}
@@ -2056,10 +2146,15 @@ function renderSwitcherItems() {
     els.switcherList.innerHTML = switcherItems.map((item, idx) => {
         const sel = idx === switcherSel ? ' is-selected' : '';
         if (item.type === 'create') {
+            const hasExplicitFolder = item.query.includes('/');
+            const targetFolder = hasExplicitFolder ? '' : resolveDefaultNewNoteFolder();
+            const createSub = hasExplicitFolder
+                ? '新建 Markdown 文件于指定路径'
+                : (targetFolder ? `新建 Markdown 文件于「${targetFolder}」` : '新建 Markdown 文件于 Vault 根目录');
             return `<button type="button" class="switcher-item${sel}" data-sw-idx="${idx}">
                 <div class="switcher-item-main">
                     <div class="switcher-item-title">创建「${escapeHtml(item.query)}」</div>
-                    <div class="switcher-item-sub">新建 Markdown 文件于当前 Vault</div>
+                    <div class="switcher-item-sub">${escapeHtml(createSub)}</div>
                 </div>
                 <span class="switcher-badge">新建</span>
             </button>`;
@@ -2344,12 +2439,18 @@ async function deleteVault(vaultId) {
 
     const nextFoldersByVault = { ...(settings.foldersByVault || {}) };
     delete nextFoldersByVault[vaultId];
+    const nextNewNoteLocation = { ...(settings.newNoteLocationByVault || {}) };
+    delete nextNewNoteLocation[vaultId];
     const nextCollapsed = { ...(settings.collapsedFolders || {}) };
     const vaultPrefix = `${vaultId}/`;
     for (const key of Object.keys(nextCollapsed)) {
         if (key.startsWith(vaultPrefix)) delete nextCollapsed[key];
     }
-    saveSettingsPatch({ foldersByVault: nextFoldersByVault, collapsedFolders: nextCollapsed });
+    saveSettingsPatch({
+        foldersByVault: nextFoldersByVault,
+        newNoteLocationByVault: nextNewNoteLocation,
+        collapsedFolders: nextCollapsed,
+    });
 
     sync?.markDirty();
     els.vaultModal.hidden = true;
@@ -2379,6 +2480,7 @@ async function refreshSettingsModal() {
     els.setFontSize.value = settings.fontSize || 'md';
     els.setCompress.checked = Boolean(settings.compressImages);
     els.setBacklinks.checked = Boolean(settings.showBacklinks);
+    syncNewNoteFolderControls();
 
     const stats = await db.getStats();
     els.localStatsBox.innerHTML = `
@@ -3282,6 +3384,9 @@ function bindEvents() {
 
     const openFolderContextMenu = (x, y, folderPath, anchorEl) => {
         const hasSubfolders = getSubfoldersInFolder(folderPath).length > 0;
+        const curNewNoteCfg = getVaultNewNoteConfig(activeVaultId);
+        const isCurrentDefault = curNewNoteCfg.mode === 'folder'
+            && curNewNoteCfg.folder.toLowerCase() === folderPath.toLowerCase();
         const items = [
             { label: '在此新建笔记', icon: '#i-plus', run: () => createNote(`${folderPath}/未命名笔记`) },
             { label: '新建子文件夹', icon: '#i-folder-plus', run: () => promptCreateFolder(folderPath) },
@@ -3294,6 +3399,25 @@ function bindEvents() {
                 },
             },
             { type: 'sep' },
+            isCurrentDefault
+                ? {
+                    label: '取消新笔记默认目录',
+                    icon: '#i-folder',
+                    run: () => {
+                        setVaultNewNoteConfig({ mode: 'root', folder: '' }, activeVaultId);
+                        renderSidebarTree();
+                        showToast('已恢复新笔记默认存放至 Vault 根目录');
+                    },
+                }
+                : {
+                    label: '设为新笔记默认目录',
+                    icon: '#i-folder',
+                    run: () => {
+                        setVaultNewNoteConfig({ mode: 'folder', folder: folderPath }, activeVaultId);
+                        renderSidebarTree();
+                        showToast(`已将「${folderPath}」设为新笔记默认目录`);
+                    },
+                },
             { label: '重命名 / 移动文件夹', icon: '#i-edit', run: () => promptRenameFolder(folderPath) },
         ];
         if (hasSubfolders) {
@@ -4016,11 +4140,57 @@ function bindEvents() {
             settings = readSettings();
             applyGlobalSettingsToDom();
             renderSidebarTree();
+            if (!els.settingsModal.hidden) syncNewNoteFolderControls();
         }
     });
     els.setFontSize.addEventListener('change', () => saveSettingsPatch({ fontSize: els.setFontSize.value }));
     els.setCompress.addEventListener('change', () => saveSettingsPatch({ compressImages: els.setCompress.checked }));
     els.setBacklinks.addEventListener('change', () => saveSettingsPatch({ showBacklinks: els.setBacklinks.checked }));
+
+    const commitDefaultNewNoteFolder = ({ silent = false } = {}) => {
+        if (!els.setNewNoteFolder) return;
+        const raw = els.setNewNoteFolder.value;
+        const check = validatePathInput(raw, { allowEmpty: true, kind: '默认目录' });
+        if (!check.ok) {
+            if (!silent) {
+                showToast(check.message, 'warn');
+                els.setNewNoteFolder.value = getVaultNewNoteConfig(activeVaultId).folder;
+            }
+            return;
+        }
+        const resolved = check.value ? resolveExistingFolderCasing(check.value) : '';
+        setVaultNewNoteConfig({ folder: resolved }, activeVaultId);
+        if (!silent) {
+            els.setNewNoteFolder.value = resolved;
+        }
+        renderSidebarTree();
+    };
+
+    els.setNewNoteLocation.addEventListener('change', () => {
+        const mode = els.setNewNoteLocation.value;
+        setVaultNewNoteConfig({ mode }, activeVaultId);
+        syncNewNoteFolderControls();
+        renderSidebarTree();
+        if (mode === 'folder' && els.setNewNoteFolder && !els.setNewNoteFolder.value.trim()) {
+            els.setNewNoteFolder.focus();
+        }
+    });
+    els.setNewNoteFolder.addEventListener('input', () => {
+        commitDefaultNewNoteFolder({ silent: true });
+    });
+    els.setNewNoteFolder.addEventListener('change', () => {
+        commitDefaultNewNoteFolder({ silent: false });
+    });
+    els.setNewNoteFolder.addEventListener('blur', () => {
+        commitDefaultNewNoteFolder({ silent: false });
+    });
+    els.setNewNoteFolder.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            commitDefaultNewNoteFolder({ silent: false });
+            els.setNewNoteFolder.blur();
+        }
+    });
 
     $('btn-export-vault').addEventListener('click', () => exportCurrentVaultJson());
     $('btn-import-md').addEventListener('click', () => {
@@ -4173,6 +4343,14 @@ function bindEvents() {
 
         const mod = e.metaKey || e.ctrlKey;
         const key = e.key.toLowerCase();
+        const code = e.code;
+        const hasBlockingModal = !els.promptModal.hidden
+            || !els.confirmModal.hidden
+            || !els.vaultModal.hidden
+            || !els.settingsModal.hidden
+            || !els.historyModal.hidden
+            || !els.trashModal.hidden
+            || !els.lightbox.hidden;
 
         // Quick Switcher: Cmd/Ctrl + K or O
         if (mod && !e.shiftKey && !e.altKey && (key === 'k' || key === 'o')) {
@@ -4182,9 +4360,13 @@ function bindEvents() {
             return;
         }
 
-        // New Note: Cmd/Ctrl + N or Alt + N
-        if ((mod && !e.shiftKey && !e.altKey && key === 'n') || (e.altKey && !mod && !e.shiftKey && key === 'n')) {
+        // New Note: Cmd/Ctrl + N, Option/Alt + N, or Option+Cmd/Ctrl+Alt + N
+        // Note: On macOS, Option+N produces e.key === 'Dead' (tilde dead key), so match e.code === 'KeyN'.
+        const isKeyN = key === 'n' || ((e.altKey || key === 'dead' || key === 'process') && code === 'KeyN');
+        if (isKeyN && !e.shiftKey && (mod || e.altKey)) {
+            if (hasBlockingModal) return;
             e.preventDefault();
+            if (!els.switcherModal.hidden) closeSwitcher();
             await createNote();
             return;
         }

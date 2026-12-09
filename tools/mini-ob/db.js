@@ -22,6 +22,7 @@ export const DEFAULT_SETTINGS = {
     activeNoteByVault: {},  // { [vaultId]: noteId }
     collapsedFolders: {},   // { [vaultId + '/' + folder]: true }
     foldersByVault: {},     // { [vaultId]: ['dir', 'dir/sub'] }
+    newNoteLocationByVault: {}, // { [vaultId]: { mode: 'root'|'current'|'folder', folder: '' } }
 };
 
 /* ---------- Path Helpers & Filename Validation ---------- */
@@ -197,11 +198,30 @@ function cloneFoldersByVault(raw) {
     return out;
 }
 
+function cloneNewNoteLocationByVault(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    for (const [vid, cfg] of Object.entries(raw)) {
+        if (!cfg || typeof cfg !== 'object') continue;
+        const mode = cfg.mode === 'current' || cfg.mode === 'folder' ? cfg.mode : 'root';
+        const folder = normalizeFolderPath(cfg.folder || '');
+        if (mode === 'root' && !folder) continue;
+        out[vid] = { mode, folder };
+    }
+    return out;
+}
+
 export function readSettings() {
     try {
         const raw = localStorage.getItem(SETTINGS_KEY);
         if (!raw) {
-            return { ...DEFAULT_SETTINGS, activeNoteByVault: {}, collapsedFolders: {}, foldersByVault: {} };
+            return {
+                ...DEFAULT_SETTINGS,
+                activeNoteByVault: {},
+                collapsedFolders: {},
+                foldersByVault: {},
+                newNoteLocationByVault: {},
+            };
         }
         const parsed = JSON.parse(raw);
         const normalizedMode = parsed?.viewMode === 'preview' ? 'preview' : 'live';
@@ -212,9 +232,16 @@ export function readSettings() {
             activeNoteByVault: { ...(parsed?.activeNoteByVault || {}) },
             collapsedFolders: { ...(parsed?.collapsedFolders || {}) },
             foldersByVault: cloneFoldersByVault(parsed?.foldersByVault),
+            newNoteLocationByVault: cloneNewNoteLocationByVault(parsed?.newNoteLocationByVault),
         };
     } catch {
-        return { ...DEFAULT_SETTINGS, activeNoteByVault: {}, collapsedFolders: {}, foldersByVault: {} };
+        return {
+            ...DEFAULT_SETTINGS,
+            activeNoteByVault: {},
+            collapsedFolders: {},
+            foldersByVault: {},
+            newNoteLocationByVault: {},
+        };
     }
 }
 
