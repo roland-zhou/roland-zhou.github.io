@@ -333,7 +333,18 @@ async function handlePush(request, env, jsonResponse) {
                         if (retry) conflicts.push(mapNoteRow(retry));
                     }
                 } else {
-                    conflicts.push(mapNoteRow(existing));
+                    const same = existing.content_hash === contentHash
+                        && existing.path === path
+                        && (existing.deleted_at ?? null) === deletedAt;
+                    if (same) {
+                        appliedNotes.push({
+                            id: existing.id,
+                            version: Number(existing.version),
+                            seq: Number(existing.seq),
+                        });
+                    } else {
+                        conflicts.push(mapNoteRow(existing));
+                    }
                 }
             }
         }

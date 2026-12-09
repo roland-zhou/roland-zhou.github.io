@@ -111,6 +111,7 @@ export async function verifyObWorkerAccess({ endpoint, token }) {
 export function createMiniObSync({
     db,
     onDataChanged = () => {},
+    onPushApplied = () => {},
     onStatusChange = () => {},
     onConflict = () => {},
     onToast = () => {},
@@ -328,6 +329,15 @@ export function createMiniObSync({
             }
 
             if (!ln.dirty) {
+                if (
+                    Number(ln.remoteVersion) >= Number(rn.version)
+                    && ln.content === rn.content
+                    && ln.path === rn.path
+                    && (ln.deletedAt ?? null) === (rn.deletedAt ?? null)
+                    && ln.vaultId === rn.vaultId
+                ) {
+                    continue;
+                }
                 const record = {
                     ...ln,
                     vaultId: rn.vaultId,
@@ -345,6 +355,11 @@ export function createMiniObSync({
                 };
                 toWrite.push(record);
                 localMap.set(rn.id, record);
+                continue;
+            }
+
+            // Local dirty edits are already based on this remote version (e.g., our own push re-pulled)
+            if (Number(ln.remoteVersion) > 0 && Number(rn.version) <= Number(ln.remoteVersion)) {
                 continue;
             }
 
@@ -386,6 +401,8 @@ export function createMiniObSync({
         let totalAutoMerged = 0;
         let totalEditWonDelete = 0;
         const allConflicts = [];
+        const pushedVaultsById = new Map();
+        const pushedNotesById = new Map();
 
         // 1. Upload pending images first so remote notes never point to missing blobs
         await uploadPendingImages(currentConfig);
@@ -490,44 +507,49 @@ export function createMiniObSync({
             const pushBody = await pushRes.json();
             if (pushBody.imageStorage) imageStorage = pushBody.imageStorage;
 
-            // Mark pushed vaults clean (unless modified again mid-flight)
+            // Mark pushed vaults clean atomically (unless modified again mid-flight)
             if (Array.isArray(pushBody.appliedVaults) && pushBody.appliedVaults.length) {
-                const updatedVaults = [];
-                for (const av of pushBody.appliedVaults) {
-                    const latest = await db.getVault(av.id);
-                    if (!latest) continue;
-                    const editedDuringPush = latest.updatedAt > av.updatedAt;
-                    updatedVaults.push({
-                        ...latest,
-                        name: editedDuringPush ? latest.name : av.name,
-                        deletedAt: editedDuringPush ? latest.deletedAt : (av.deletedAt ?? null),
-                        dirty: editedDuringPush,
-                    });
-                }
-                if (updatedVaults.length) await db.putVaults(updatedVaults);
+                const syncedVaults = await db.patchVaults(
+                    pushBody.appliedVaults.map(av => ({
+                        id: av.id,
+                        patch: (latest) => {
+                            const editedDuringPush = latest.updatedAt > av.updatedAt;
+                            return {
+                                name: editedDuringPush ? latest.name : av.name,
+                                deletedAt: editedDuringPush ? latest.deletedAt : (av.deletedAt ?? null),
+                                dirty: editedDuringPush,
+                            };
+                        },
+                    }))
+                );
+                for (const v of syncedVaults) pushedVaultsById.set(v.id, v);
             }
 
-            // Mark pushed notes clean, preserving any keystrokes made mid-flight!
+            // Mark pushed notes clean atomically, preserving any keystrokes made mid-flight!
             if (Array.isArray(pushBody.appliedNotes) && pushBody.appliedNotes.length) {
-                const updatedNotes = [];
-                for (const an of pushBody.appliedNotes) {
-                    const latest = await db.getNote(an.id);
-                    const snap = snapshotById.get(an.id);
-                    if (!latest || !snap) continue;
-                    const changedInFlight = latest.content !== snap.content
-                        || latest.path !== snap.path
-                        || (latest.deletedAt ?? null) !== snap.deletedAt;
-
-                    updatedNotes.push({
-                        ...latest,
-                        remoteVersion: an.version,
-                        baseContent: snap.content,
-                        basePath: snap.path,
-                        baseDeletedAt: snap.deletedAt,
-                        dirty: changedInFlight,
-                    });
-                }
-                if (updatedNotes.length) await db.putNotes(updatedNotes);
+                const syncedNotes = await db.patchNotes(
+                    pushBody.appliedNotes
+                        .filter(an => snapshotById.has(an.id))
+                        .map(an => {
+                            const snap = snapshotById.get(an.id);
+                            return {
+                                id: an.id,
+                                patch: (latest) => {
+                                    const changedInFlight = latest.content !== snap.content
+                                        || latest.path !== snap.path
+                                        || (latest.deletedAt ?? null) !== snap.deletedAt;
+                                    return {
+                                        remoteVersion: an.version,
+                                        baseContent: snap.content,
+                                        basePath: snap.path,
+                                        baseDeletedAt: snap.deletedAt,
+                                        dirty: changedInFlight,
+                                    };
+                                },
+                            };
+                        })
+                );
+                for (const n of syncedNotes) pushedNotesById.set(n.id, n);
             }
 
             // Reconcile any optimistic-lock conflicts returned by the server
@@ -542,14 +564,19 @@ export function createMiniObSync({
                 continue;
             }
 
-            // Only advance cursor if there were no other concurrent remote changes we haven't pulled
+            // Only advance cursor if every server_seq in (cursor, pushedSeq] was produced by our own writes
             const pushedSeq = Number(pushBody.serverSeq) || 0;
             if (pushedSeq > cursor && !serverConflicts.length) {
-                // Safe fast-check: if another device wrote between our pull and push,
-                // we only advance cursor to pushedSeq if seq advanced by exact number of our writes;
-                // otherwise leave cursor at pulledSeq so next pull catches external writes!
-                const expectedAdvance = (pushBody.appliedVaults?.length || 0) + (pushBody.appliedNotes?.length || 0);
-                if (pushedSeq <= cursor + expectedAdvance) {
+                const writtenSeqs = new Set();
+                for (const av of (pushBody.appliedVaults || [])) {
+                    const s = Number(av.seq) || 0;
+                    if (s > cursor && s <= pushedSeq) writtenSeqs.add(s);
+                }
+                for (const an of (pushBody.appliedNotes || [])) {
+                    const s = Number(an.seq) || 0;
+                    if (s > cursor && s <= pushedSeq) writtenSeqs.add(s);
+                }
+                if (writtenSeqs.size === pushedSeq - cursor) {
                     cursor = pushedSeq;
                     await db.setMeta(seqMetaKey(currentConfig.endpoint), cursor);
                 }
@@ -564,6 +591,8 @@ export function createMiniObSync({
         return {
             ok: true,
             anyDataChanged,
+            pushedVaults: [...pushedVaultsById.values()],
+            pushedNotes: [...pushedNotesById.values()],
             autoMerged: totalAutoMerged,
             editWonDelete: totalEditWonDelete,
             conflicts: allConflicts,
@@ -592,7 +621,12 @@ export function createMiniObSync({
 
         syncingPromise = (async () => {
             try {
-                const result = await runSyncLoop();
+                const runLocked = () => (
+                    typeof navigator !== 'undefined' && navigator.locks?.request
+                        ? navigator.locks.request('mini-ob-sync', () => runSyncLoop())
+                        : runSyncLoop()
+                );
+                const result = await runLocked();
                 consecutiveErrors = 0;
                 await refreshPendingCount();
                 if (!config) {
@@ -603,6 +637,11 @@ export function createMiniObSync({
 
                 if (result.anyDataChanged) {
                     await onDataChanged(result);
+                } else if (result.pushedVaults?.length || result.pushedNotes?.length) {
+                    await onPushApplied({
+                        vaults: result.pushedVaults || [],
+                        notes: result.pushedNotes || [],
+                    });
                 }
                 if (result.conflicts?.length) {
                     onConflict(result.conflicts);
@@ -636,6 +675,12 @@ export function createMiniObSync({
                     setTimeout(() => syncNow({ manual: false }), 400);
                 } else {
                     resyncRequested = false;
+                    if (pendingCount > 0 && !pushTimer && config && !isOffline() && !lastErrorAuth && state !== 'error') {
+                        pushTimer = setTimeout(() => {
+                            pushTimer = null;
+                            syncNow({ manual: false });
+                        }, DEBOUNCE_PUSH_MS);
+                    }
                     schedulePoll();
                 }
             }

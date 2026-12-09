@@ -35,6 +35,7 @@ import {
 } from './sync.js';
 
 const RELEASES = [
+    { version: '1.1.2', note: '修复单人连续编辑笔记时因内存版本未更新导致同步误生成冲突副本的问题' },
     { version: '1.1.1', note: '修复行内代码与代码块内误触发双链补全弹窗，以及移动光标时弹出补全菜单吞掉上下方向键的问题' },
     { version: '1.1.0', note: '升级为 Obsidian 风格实时预览（Live Preview）inline 编辑与渲染，移除分栏模式，保留独立阅读模式' },
     { version: '1.0.3', note: '应用更名为 mini-ob，路径更新为 /tools/mini-ob/' },
@@ -369,6 +370,9 @@ async function ensureDefaultVault() {
 }
 
 async function reloadVaultsAndNotes({ preserveEditorIfUnchanged = false } = {}) {
+    const prevActiveId = activeNoteId;
+    const prevActiveContent = getActiveNote()?.content;
+
     allVaults = await db.getAllVaults();
     vaults = allVaults.filter(v => v.deletedAt == null).sort((a, b) => a.createdAt - b.createdAt);
 
@@ -402,8 +406,36 @@ async function reloadVaultsAndNotes({ preserveEditorIfUnchanged = false } = {}) 
     }
 
     renderSidebarTree();
-    renderActiveNote({ preserveEditorIfUnchanged });
+    renderActiveNote({
+        preserveEditorIfUnchanged,
+        prevActiveContent: activeNoteId === prevActiveId ? prevActiveContent : undefined,
+    });
     updateNavButtons();
+}
+
+function applyPushedMetadata({ vaults: syncedVaults = [], notes: syncedNotes = [] } = {}) {
+    if (syncedVaults.length) {
+        const byId = new Map(syncedVaults.map(v => [v.id, v]));
+        for (const v of allVaults) {
+            const s = byId.get(v.id);
+            if (s) v.dirty = s.dirty;
+        }
+    }
+    if (syncedNotes.length) {
+        const byId = new Map(syncedNotes.map(n => [n.id, n]));
+        let touched = false;
+        for (const n of vaultNotes) {
+            const s = byId.get(n.id);
+            if (!s) continue;
+            n.remoteVersion = s.remoteVersion;
+            n.baseContent = s.baseContent;
+            n.basePath = s.basePath;
+            n.baseDeletedAt = s.baseDeletedAt;
+            n.dirty = s.dirty;
+            touched = true;
+        }
+        if (touched) renderSidebarTree();
+    }
 }
 
 async function switchVault(vaultId) {
@@ -571,7 +603,10 @@ async function renameActiveNote(rawInput) {
     note.updatedAt = now;
     note.dirty = true;
 
-    const modifiedNotes = [note];
+    const notePatches = [{
+        id: note.id,
+        patch: { path: nextPath, updatedAt: now, dirty: true },
+    }];
     let updatedLinksCount = 0;
 
     // Auto-update [[wikilinks]] in all notes of the same vault
@@ -583,12 +618,25 @@ async function renameActiveNote(rawInput) {
             other.contentHash = await sha256Hex(other.content);
             other.updatedAt = now;
             other.dirty = true;
-            modifiedNotes.push(other);
+            notePatches.push({
+                id: other.id,
+                patch: {
+                    content: other.content,
+                    contentHash: other.contentHash,
+                    updatedAt: now,
+                    dirty: true,
+                },
+            });
             updatedLinksCount++;
         }
     }
 
-    await db.putNotes(modifiedNotes);
+    const savedNotes = await db.patchNotes(notePatches);
+    const savedById = new Map(savedNotes.map(n => [n.id, n]));
+    for (const item of vaultNotes) {
+        const s = savedById.get(item.id);
+        if (s) Object.assign(item, s);
+    }
     linkIndex = buildLinkIndex(vaultNotes);
     sync?.markDirty();
 
@@ -619,7 +667,7 @@ async function deleteActiveNote() {
     note.deletedAt = now;
     note.updatedAt = now;
     note.dirty = true;
-    await db.putNote(note);
+    await db.patchNote(note.id, { deletedAt: now, updatedAt: now, dirty: true });
 
     vaultNotes = vaultNotes.filter(n => n.id !== note.id);
     pendingConflictMap.delete(note.id);
@@ -644,11 +692,19 @@ async function persistEditorContentNow() {
     const nextContent = editor.getValue();
     if (nextContent === note.content) return;
 
+    const nextHash = await sha256Hex(nextContent);
+    const now = Date.now();
     note.content = nextContent;
-    note.contentHash = await sha256Hex(nextContent);
-    note.updatedAt = Date.now();
+    note.contentHash = nextHash;
+    note.updatedAt = now;
     note.dirty = true;
-    await db.putNote(note);
+    const saved = await db.patchNote(note.id, {
+        content: nextContent,
+        contentHash: nextHash,
+        updatedAt: now,
+        dirty: true,
+    });
+    if (saved) Object.assign(note, saved);
 
     linkIndex = buildLinkIndex(vaultNotes);
     renderLinksDock();
@@ -710,7 +766,7 @@ function renderConflictBanner() {
     els.conflictBanner.hidden = false;
 }
 
-function renderActiveNote({ preserveEditorIfUnchanged = false } = {}) {
+function renderActiveNote({ preserveEditorIfUnchanged = false, prevActiveContent = undefined } = {}) {
     const note = getActiveNote();
     const hasNote = Boolean(note);
     const isReading = settings.viewMode === 'preview';
@@ -733,12 +789,15 @@ function renderActiveNote({ preserveEditorIfUnchanged = false } = {}) {
     renderTitleBar(note);
     renderConflictBanner();
 
-    if (editor && (!preserveEditorIfUnchanged || editor.getValue() !== note.content)) {
+    const persistedUnchanged = preserveEditorIfUnchanged
+        && prevActiveContent !== undefined
+        && prevActiveContent === note.content;
+    if (editor && !persistedUnchanged && (!preserveEditorIfUnchanged || editor.getValue() !== note.content)) {
         editor.setValue(note.content, {
             preserveSelection: preserveEditorIfUnchanged,
             resetHistory: !preserveEditorIfUnchanged,
         });
-    } else if (editor) {
+    } else if (editor && !persistedUnchanged) {
         editor.refreshRendered();
     }
 
@@ -1177,10 +1236,12 @@ async function renameVault(vaultId) {
     if (!v) return;
     const next = window.prompt('输入新的 Vault 名称：', v.name);
     if (!next || !next.trim() || next.trim() === v.name) return;
-    v.name = next.trim().slice(0, 40);
-    v.updatedAt = Date.now();
+    const nextName = next.trim().slice(0, 40);
+    const now = Date.now();
+    v.name = nextName;
+    v.updatedAt = now;
     v.dirty = true;
-    await db.putVault(v);
+    await db.patchVault(v.id, { name: nextName, updatedAt: now, dirty: true });
     sync?.markDirty();
     await reloadVaultsAndNotes({ preserveEditorIfUnchanged: true });
     await openVaultModal();
@@ -1202,16 +1263,13 @@ async function deleteVault(vaultId) {
     v.deletedAt = now;
     v.updatedAt = now;
     v.dirty = true;
-    await db.putVault(v);
+    await db.patchVault(v.id, { deletedAt: now, updatedAt: now, dirty: true });
 
     const notes = await db.getNotesByVault(vaultId);
-    const tombstones = notes.filter(n => n.deletedAt == null).map(n => ({
-        ...n,
-        deletedAt: now,
-        updatedAt: now,
-        dirty: true,
-    }));
-    if (tombstones.length) await db.putNotes(tombstones);
+    const tombstonePatches = notes
+        .filter(n => n.deletedAt == null)
+        .map(n => ({ id: n.id, patch: { deletedAt: now, updatedAt: now, dirty: true } }));
+    if (tombstonePatches.length) await db.patchNotes(tombstonePatches);
 
     sync?.markDirty();
     els.vaultModal.hidden = true;
@@ -2063,6 +2121,9 @@ async function init() {
                 });
             }
             renderConflictBanner();
+        },
+        onPushApplied: (applied) => {
+            applyPushedMetadata(applied);
         },
         onDataChanged: async () => {
             images.clearFailedCache();

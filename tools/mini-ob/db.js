@@ -195,6 +195,56 @@ export function openObDb() {
                 for (const v of vaults) s.put(v);
             });
         },
+        async patchVault(id, patchOrFn) {
+            const db = await getDb();
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction('vaults', 'readwrite');
+                const store = tx.objectStore('vaults');
+                let nextRecord = null;
+                const getReq = store.get(id);
+                getReq.onsuccess = () => {
+                    const existing = getReq.result;
+                    if (!existing) return;
+                    const patch = typeof patchOrFn === 'function' ? patchOrFn(existing) : patchOrFn;
+                    if (!patch) {
+                        nextRecord = existing;
+                        return;
+                    }
+                    nextRecord = { ...existing, ...patch };
+                    store.put(nextRecord);
+                };
+                tx.oncomplete = () => resolve(nextRecord);
+                tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+                tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+            });
+        },
+        async patchVaults(entries) {
+            if (!entries.length) return [];
+            const db = await getDb();
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction('vaults', 'readwrite');
+                const store = tx.objectStore('vaults');
+                const results = [];
+                for (const entry of entries) {
+                    const getReq = store.get(entry.id);
+                    getReq.onsuccess = () => {
+                        const existing = getReq.result;
+                        if (!existing) return;
+                        const patch = typeof entry.patch === 'function' ? entry.patch(existing) : entry.patch;
+                        if (!patch) {
+                            results.push(existing);
+                            return;
+                        }
+                        const next = { ...existing, ...patch };
+                        store.put(next);
+                        results.push(next);
+                    };
+                }
+                tx.oncomplete = () => resolve(results);
+                tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+                tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+            });
+        },
 
         // Notes
         async getAllNotes() {
@@ -213,6 +263,56 @@ export function openObDb() {
             if (!notes.length) return;
             return withStore('notes', 'readwrite', s => {
                 for (const n of notes) s.put(n);
+            });
+        },
+        async patchNote(id, patchOrFn) {
+            const db = await getDb();
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction('notes', 'readwrite');
+                const store = tx.objectStore('notes');
+                let nextRecord = null;
+                const getReq = store.get(id);
+                getReq.onsuccess = () => {
+                    const existing = getReq.result;
+                    if (!existing) return;
+                    const patch = typeof patchOrFn === 'function' ? patchOrFn(existing) : patchOrFn;
+                    if (!patch) {
+                        nextRecord = existing;
+                        return;
+                    }
+                    nextRecord = { ...existing, ...patch };
+                    store.put(nextRecord);
+                };
+                tx.oncomplete = () => resolve(nextRecord);
+                tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+                tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+            });
+        },
+        async patchNotes(entries) {
+            if (!entries.length) return [];
+            const db = await getDb();
+            return new Promise((resolve, reject) => {
+                const tx = db.transaction('notes', 'readwrite');
+                const store = tx.objectStore('notes');
+                const results = [];
+                for (const entry of entries) {
+                    const getReq = store.get(entry.id);
+                    getReq.onsuccess = () => {
+                        const existing = getReq.result;
+                        if (!existing) return;
+                        const patch = typeof entry.patch === 'function' ? entry.patch(existing) : entry.patch;
+                        if (!patch) {
+                            results.push(existing);
+                            return;
+                        }
+                        const next = { ...existing, ...patch };
+                        store.put(next);
+                        results.push(next);
+                    };
+                }
+                tx.oncomplete = () => resolve(results);
+                tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+                tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
             });
         },
 
