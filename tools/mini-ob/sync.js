@@ -112,6 +112,7 @@ export function createMiniObSync({
     db,
     onDataChanged = () => {},
     onPushApplied = () => {},
+    onBeforeRemoteOverwrite = () => {},
     onStatusChange = () => {},
     onConflict = () => {},
     onToast = () => {},
@@ -338,6 +339,9 @@ export function createMiniObSync({
                 ) {
                     continue;
                 }
+                if (ln.deletedAt == null && (ln.content !== rn.content || rn.deletedAt != null)) {
+                    try { await onBeforeRemoteOverwrite(ln, rn); } catch { /* ignore */ }
+                }
                 const record = {
                     ...ln,
                     vaultId: rn.vaultId,
@@ -364,6 +368,9 @@ export function createMiniObSync({
             }
 
             // Local is dirty AND remote changed -> 3-way reconciliation
+            if (ln.deletedAt == null && ln.content !== rn.content) {
+                try { await onBeforeRemoteOverwrite(ln, rn); } catch { /* ignore */ }
+            }
             const vaultPaths = pathsByVault.get(ln.vaultId) || new Set();
             const res = await reconcileNote(ln, rn, vaultPaths);
             toWrite.push(res.updatedLocal);
@@ -791,6 +798,42 @@ export function createMiniObSync({
         }
     }
 
+    async function fetchNoteRevisions(noteId) {
+        if (!config || isOffline() || !noteId) return { supported: false, revisions: [] };
+        try {
+            const res = await obFetch(
+                `${config.endpoint}/api/ob/notes/${encodeURIComponent(noteId)}/revisions`,
+                config.token,
+                { method: 'GET', headers: { Accept: 'application/json' } }
+            );
+            if (res.status === 404) return { supported: false, revisions: [] };
+            if (!res.ok) return { supported: true, revisions: [], error: await parseErrorMessage(res) };
+            const data = await res.json().catch(() => null);
+            return {
+                supported: true,
+                revisions: Array.isArray(data?.revisions) ? data.revisions : [],
+            };
+        } catch {
+            return { supported: false, revisions: [] };
+        }
+    }
+
+    async function fetchRevisionContent(revId) {
+        if (!config || isOffline() || !revId) return null;
+        try {
+            const res = await obFetch(
+                `${config.endpoint}/api/ob/revisions/${encodeURIComponent(revId)}`,
+                config.token,
+                { method: 'GET', headers: { Accept: 'application/json' } }
+            );
+            if (!res.ok) return null;
+            const data = await res.json().catch(() => null);
+            return data?.revision || null;
+        } catch {
+            return null;
+        }
+    }
+
     return {
         start,
         markDirty,
@@ -801,6 +844,8 @@ export function createMiniObSync({
         isConfigured: () => Boolean(config),
         getConfig: () => config,
         fetchRemoteImage,
+        fetchNoteRevisions,
+        fetchRevisionContent,
         refreshPendingCount,
     };
 }

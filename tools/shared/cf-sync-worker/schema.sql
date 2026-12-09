@@ -74,3 +74,18 @@ CREATE TABLE IF NOT EXISTS ob_images (
     data       TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
+
+-- Historical note snapshots archived on server-side updates/deletes
+CREATE TABLE IF NOT EXISTS ob_note_revisions (
+    id           TEXT PRIMARY KEY,
+    note_id      TEXT NOT NULL,
+    vault_id     TEXT NOT NULL,
+    path         TEXT NOT NULL,
+    content      TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    version      INTEGER NOT NULL DEFAULT 1,
+    created_at   INTEGER NOT NULL,
+    deleted_at   INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_ob_revisions_note ON ob_note_revisions(note_id, created_at DESC);

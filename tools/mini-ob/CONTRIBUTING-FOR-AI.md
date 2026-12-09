@@ -8,5 +8,5 @@
 
 ## Storage & Sync Architecture
 
-- **Local**: IndexedDB (`mini_ob_db`) stores vaults, notes (with `baseContent`/`basePath`/`remoteVersion` for 3-way merge), and content-addressed SHA-256 image Blobs. Single global settings live in `localStorage` under `mini_ob.settings.v1`, while Cloudflare credentials reuse `roland.sync.cf.v1`.
-- **Cloudflare**: Reuses `tools/shared/cf-sync-worker/` (`/api/ob/*`): D1 tables (`ob_meta`, `ob_vaults`, `ob_notes`) for incremental delta sync by monotonic `server_seq` + per-note optimistic locking (`version`), and R2 bucket `OB_IMAGES` (with automatic D1 `ob_images` fallback) for immutable SHA-256 images.
+- **Local**: IndexedDB (`mini_ob_db`, v2) stores vaults, notes (with `baseContent`/`basePath`/`remoteVersion` for 3-way merge), per-note version history snapshots (`revisions`), and content-addressed SHA-256 image Blobs. Single global settings live in `localStorage` under `mini_ob.settings.v1`, while Cloudflare credentials reuse `roland.sync.cf.v1`.
+- **Cloudflare**: Reuses `tools/shared/cf-sync-worker/` (`/api/ob/*`): D1 tables (`ob_meta`, `ob_vaults`, `ob_notes`, `ob_note_revisions`) for incremental delta sync by monotonic `server_seq`, per-note optimistic locking (`version`), and server-side note revision snapshots, plus R2 bucket `OB_IMAGES` (with automatic D1 `ob_images` fallback) for immutable SHA-256 images.

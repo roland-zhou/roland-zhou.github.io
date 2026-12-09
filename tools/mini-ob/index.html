@@ -25,8 +25,8 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=1.3.1">
-    <script type="module" src="./app.js?v=1.3.1"></script>
+    <link rel="stylesheet" href="./style.css?v=1.4.0">
+    <script type="module" src="./app.js?v=1.4.0"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
@@ -140,6 +140,15 @@
             <rect x="8.5" y="8.5" width="11" height="11" rx="2"/>
             <path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>
         </symbol>
+        <symbol id="i-history" viewBox="0 0 24 24">
+            <path d="M3.5 12a8.5 8.5 0 1 0 2.5-6L3.5 8.5"/>
+            <path d="M3.5 4.5v4h4"/>
+            <path d="M12 7.5V12l3 2"/>
+        </symbol>
+        <symbol id="i-restore" viewBox="0 0 24 24">
+            <path d="M9 14 4.5 9.5 9 5"/>
+            <path d="M4.5 9.5h9a6 6 0 1 1 0 12H11"/>
+        </symbol>
     </svg>
 
     <div class="app" id="app">
@@ -181,9 +190,15 @@
                     <svg id="sync-icon-side"><use href="#i-cloud"/></svg>
                     <span class="sync-pill-text" id="sync-text-side">云同步</span>
                 </button>
-                <button type="button" class="icon-btn" id="btn-settings-side" title="全局设置与云同步" aria-label="全局设置">
-                    <svg><use href="#i-settings"/></svg>
-                </button>
+                <div class="sidebar-footer-actions">
+                    <button type="button" class="icon-btn trash-side-btn" id="btn-trash-side" title="最近删除（回收站）" aria-label="最近删除">
+                        <svg><use href="#i-trash"/></svg>
+                        <span class="trash-count-dot" id="trash-count-badge" hidden></span>
+                    </button>
+                    <button type="button" class="icon-btn" id="btn-settings-side" title="全局设置与云同步" aria-label="全局设置">
+                        <svg><use href="#i-settings"/></svg>
+                    </button>
+                </div>
             </footer>
         </aside>
 
@@ -215,6 +230,9 @@
                     </button>
                     <button type="button" class="icon-btn" id="btn-insert-image" title="上传/插入图片" aria-label="插入图片" hidden>
                         <svg><use href="#i-image"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn" id="btn-note-history" title="历史版本 (⇧⌘H)" aria-label="历史版本" hidden>
+                        <svg><use href="#i-history"/></svg>
                     </button>
                     <button type="button" class="icon-btn" id="btn-delete-note" title="删除当前笔记" aria-label="删除当前笔记" hidden>
                         <svg><use href="#i-trash"/></svg>
@@ -406,6 +424,12 @@
                         <button type="button" class="btn ghost" id="btn-import-json">
                             <svg><use href="#i-upload"/></svg>导入 JSON 备份
                         </button>
+                        <button type="button" class="btn ghost" id="btn-open-trash-settings">
+                            <svg><use href="#i-trash"/></svg>最近删除
+                        </button>
+                        <button type="button" class="btn ghost" id="btn-prune-history">
+                            <svg><use href="#i-history"/></svg>清理旧历史快照
+                        </button>
                     </div>
                 </div>
 
@@ -456,6 +480,7 @@
                         <div class="shortcut-row"><span>新建笔记</span><span><kbd>⌥/Alt</kbd> <kbd>N</kbd> 或 <kbd>⌘/Ctrl</kbd> <kbd>N</kbd></span></div>
                         <div class="shortcut-row"><span>切换实时编辑 / 阅读模式</span><span><kbd>⌘/Ctrl</kbd> <kbd>E</kbd></span></div>
                         <div class="shortcut-row"><span>立即保存并触发云同步</span><span><kbd>⌘/Ctrl</kbd> <kbd>S</kbd></span></div>
+                        <div class="shortcut-row"><span>查看当前笔记历史版本</span><span><kbd>⇧</kbd> <kbd>⌘/Ctrl</kbd> <kbd>H</kbd></span></div>
                         <div class="shortcut-row"><span>展开 / 收起左侧边栏</span><span><kbd>⌘/Ctrl</kbd> <kbd>\</kbd></span></div>
                         <div class="shortcut-row"><span>展开 / 收起右侧链接栏</span><span><kbd>⇧</kbd> <kbd>⌘/Ctrl</kbd> <kbd>\</kbd></span></div>
                         <div class="shortcut-row"><span>在当前 Vault 中全文搜索</span><span><kbd>⇧</kbd> <kbd>⌘/Ctrl</kbd> <kbd>F</kbd></span></div>
@@ -465,6 +490,86 @@
                         <div class="shortcut-row"><span>粘贴或拖拽插入图片</span><span><kbd>⌘/Ctrl</kbd> <kbd>V</kbd> / 拖入编辑器</span></div>
                     </div>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Trash / Recently Deleted Notes Modal -->
+    <div class="modal-backdrop" id="trash-modal" hidden>
+        <div class="dialog history-dialog trash-dialog" role="dialog" aria-modal="true" aria-labelledby="trash-modal-title">
+            <header class="dialog-head history-head">
+                <div class="history-title-wrap">
+                    <h3 id="trash-modal-title">最近删除</h3>
+                    <span class="history-note-sub" id="trash-sub">误删的笔记与文件夹内容可随时恢复</span>
+                </div>
+                <div class="history-head-actions">
+                    <button type="button" class="icon-btn" data-close-modal="trash-modal" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+                </div>
+            </header>
+            <div class="history-body">
+                <aside class="history-list-pane" aria-label="已删除笔记列表">
+                    <div class="history-list" id="trash-list" role="listbox"></div>
+                </aside>
+                <section class="history-detail-pane">
+                    <div class="history-detail-bar" id="trash-detail-bar" hidden>
+                        <div class="trash-detail-info" id="trash-detail-info"></div>
+                        <div class="history-detail-actions">
+                            <button type="button" class="btn ghost btn-sm" id="btn-trash-history">
+                                <svg><use href="#i-history"/></svg>历史版本
+                            </button>
+                            <button type="button" class="btn primary btn-sm" id="btn-trash-restore">
+                                <svg><use href="#i-restore"/></svg>恢复笔记
+                            </button>
+                        </div>
+                    </div>
+                    <div class="history-viewer" id="trash-viewer"></div>
+                </section>
+            </div>
+        </div>
+    </div>
+
+    <!-- Note Version History Modal -->
+    <div class="modal-backdrop" id="history-modal" hidden>
+        <div class="dialog history-dialog" role="dialog" aria-modal="true" aria-labelledby="history-modal-title">
+            <header class="dialog-head history-head">
+                <div class="history-title-wrap">
+                    <h3 id="history-modal-title">历史版本</h3>
+                    <span class="history-note-sub" id="history-note-sub"></span>
+                </div>
+                <div class="history-head-actions">
+                    <button type="button" class="btn ghost btn-sm" id="btn-history-snapshot">
+                        <svg><use href="#i-plus"/></svg>保存当前快照
+                    </button>
+                    <button type="button" class="icon-btn" data-close-modal="history-modal" aria-label="关闭"><svg><use href="#i-close"/></svg></button>
+                </div>
+            </header>
+            <div class="history-body">
+                <aside class="history-list-pane" aria-label="版本时间线">
+                    <div class="history-current-card" id="history-current-card"></div>
+                    <div class="history-list" id="history-list" role="listbox"></div>
+                </aside>
+                <section class="history-detail-pane">
+                    <div class="history-detail-bar" id="history-detail-bar" hidden>
+                        <div class="theme-seg history-mode-seg" id="history-mode-seg" role="group" aria-label="查看方式">
+                            <button type="button" class="theme-seg-btn" data-hist-mode="diff" aria-pressed="true">对比当前</button>
+                            <button type="button" class="theme-seg-btn" data-hist-mode="preview" aria-pressed="false">预览</button>
+                            <button type="button" class="theme-seg-btn" data-hist-mode="raw" aria-pressed="false">原文</button>
+                        </div>
+                        <div class="history-detail-actions">
+                            <button type="button" class="btn ghost btn-sm" id="btn-history-copy" title="复制该版本 Markdown 原文">
+                                <svg><use href="#i-copy"/></svg>复制
+                            </button>
+                            <button type="button" class="btn ghost btn-sm" id="btn-history-save-copy" title="将该历史版本另存为独立新笔记，不覆盖当前内容">
+                                另存为副本
+                            </button>
+                            <button type="button" class="btn primary btn-sm" id="btn-history-restore">
+                                <svg><use href="#i-restore"/></svg>恢复此版本
+                            </button>
+                        </div>
+                    </div>
+                    <div class="history-diff-meta" id="history-diff-meta" hidden></div>
+                    <div class="history-viewer" id="history-viewer"></div>
+                </section>
             </div>
         </div>
     </div>

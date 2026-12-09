@@ -7,7 +7,7 @@
  */
 
 const DB_NAME = 'mini_ob_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 export const SETTINGS_KEY = 'mini_ob.settings.v1';
 export const VERSION_KEY = 'mini_ob.version';
 
@@ -263,8 +263,21 @@ export function openObDb() {
                     if (!db.objectStoreNames.contains('meta')) {
                         db.createObjectStore('meta', { keyPath: 'key' });
                     }
+                    if (!db.objectStoreNames.contains('revisions')) {
+                        const revStore = db.createObjectStore('revisions', { keyPath: 'id' });
+                        revStore.createIndex('by_note', 'noteId', { unique: false });
+                        revStore.createIndex('by_vault', 'vaultId', { unique: false });
+                        revStore.createIndex('by_created', 'createdAt', { unique: false });
+                    }
                 };
-                req.onsuccess = () => resolve(req.result);
+                req.onsuccess = () => {
+                    const db = req.result;
+                    db.onversionchange = () => {
+                        db.close();
+                        dbPromise = null;
+                    };
+                    resolve(db);
+                };
                 req.onerror = () => {
                     dbPromise = null;
                     reject(req.error || new Error('无法打开本地 IndexedDB 数据库'));
@@ -447,6 +460,68 @@ export function openObDb() {
             await txDone(tx);
         },
 
+        // Note revisions (local version history)
+        async getRevisionsByNote(noteId) {
+            const list = await withStore('revisions', 'readonly', s => reqToPromise(s.index('by_note').getAll(noteId)));
+            return list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+        },
+        async getLatestRevision(noteId) {
+            const list = await this.getRevisionsByNote(noteId);
+            return list.length ? list[0] : null;
+        },
+        async getAllRevisions() {
+            return withStore('revisions', 'readonly', s => reqToPromise(s.getAll()));
+        },
+        async putRevision(rev) {
+            return withStore('revisions', 'readwrite', s => { s.put(rev); });
+        },
+        async deleteRevision(id) {
+            return withStore('revisions', 'readwrite', s => { s.delete(id); });
+        },
+        async pruneRevisions(noteId, { maxAuto = 50, maxManual = 30 } = {}) {
+            const list = await this.getRevisionsByNote(noteId);
+            const toDelete = [];
+            let autoSeen = 0;
+            let manualSeen = 0;
+            for (const rev of list) {
+                if (rev.pinned || rev.reason === 'manual') {
+                    manualSeen++;
+                    if (manualSeen > maxManual) toDelete.push(rev.id);
+                } else {
+                    autoSeen++;
+                    if (autoSeen > maxAuto) toDelete.push(rev.id);
+                }
+            }
+            if (!toDelete.length) return 0;
+            await withStore('revisions', 'readwrite', s => {
+                for (const id of toDelete) s.delete(id);
+            });
+            return toDelete.length;
+        },
+        async clearAutoRevisions({ keepLatestPerNote = 5 } = {}) {
+            const all = await this.getAllRevisions();
+            const byNote = new Map();
+            for (const rev of all) {
+                if (!byNote.has(rev.noteId)) byNote.set(rev.noteId, []);
+                byNote.get(rev.noteId).push(rev);
+            }
+            const toDelete = [];
+            for (const list of byNote.values()) {
+                list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+                let keptAuto = 0;
+                for (const rev of list) {
+                    if (rev.pinned || rev.reason === 'manual') continue;
+                    keptAuto++;
+                    if (keptAuto > keepLatestPerNote) toDelete.push(rev.id);
+                }
+            }
+            if (!toDelete.length) return 0;
+            await withStore('revisions', 'readwrite', s => {
+                for (const id of toDelete) s.delete(id);
+            });
+            return toDelete.length;
+        },
+
         // Sync metadata
         async getMeta(key, fallback = null) {
             const row = await withStore('meta', 'readonly', s => reqToPromise(s.get(key)));
@@ -461,26 +536,32 @@ export function openObDb() {
 
         // Storage usage summary
         async getStats() {
-            const [vaults, notes, images] = await Promise.all([
+            const [vaults, notes, images, revisions] = await Promise.all([
                 this.getAllVaults(),
                 this.getAllNotes(),
                 this.getAllImages(),
+                this.getAllRevisions(),
             ]);
             const activeVaults = vaults.filter(v => v.deletedAt == null).length;
             const activeNotes = notes.filter(n => n.deletedAt == null).length;
+            const deletedNotes = notes.filter(n => n.deletedAt != null).length;
             const dirtyNotes = notes.filter(n => n.dirty).length;
             const dirtyVaults = vaults.filter(v => v.dirty).length;
             const pendingImages = images.filter(i => !i.uploaded).length;
             const totalImageBytes = images.reduce((acc, i) => acc + (Number(i.size) || 0), 0);
+            const totalRevisionBytes = revisions.reduce((acc, r) => acc + (Number(r.byteSize) || String(r.content || '').length), 0);
             return {
                 activeVaults,
                 activeNotes,
+                deletedNotes,
                 dirtyCount: dirtyNotes + dirtyVaults + pendingImages,
                 dirtyNotes,
                 dirtyVaults,
                 pendingImages,
                 imageCount: images.length,
                 totalImageBytes,
+                revisionCount: revisions.length,
+                totalRevisionBytes,
             };
         },
     };

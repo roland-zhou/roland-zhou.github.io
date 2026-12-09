@@ -39,8 +39,19 @@ import {
     encodePairingCode,
     decodePairingCode,
 } from './sync.js';
+import {
+    createRevisionManager,
+    mergeLocalAndCloudRevisions,
+    renderDiffHtml,
+    getReasonMeta,
+    formatRevisionTime,
+    formatFullTimestamp,
+    formatStampForCopy,
+    countChars,
+} from './history.js';
 
 const RELEASES = [
+    { version: '1.4.0', note: '新增笔记历史版本与最近删除（回收站）功能：自动记录编辑快照、大幅删减/删除/同步覆写前自动备份，支持逐行对比当前版本、预览、一键恢复或另存副本，并支持 Cloudflare 云端历史版本存档' },
     { version: '1.3.1', note: '双链升级为 Obsidian 风格全局最短文件名引用：唯一文件名直接用 [[文件名]]，多目录同名冲突时自动将既有 [[文件名]] 升级为 [[路径|文件名]]；并禁止文件名与目录名使用 / \\ | [ ] # ^ 等冲突字符' },
     { version: '1.3.0', note: '全面支持多级目录层级：新增新建/嵌套子文件夹（空目录持久化）、目录右键导入、树形层级引导线、拖拽移动笔记与文件夹及顶栏多级面包屑导航' },
     { version: '1.2.0', note: '左侧文件树支持自定义右键菜单：笔记支持重命名/移动、创建副本、复制双链、导出 .md 与删除；文件夹与空白处支持新建、重命名、展开折叠与删除' },
@@ -75,10 +86,12 @@ const WELCOME_CONTENT = `# 欢迎使用 mini-ob
 /* ---------- Application State ---------- */
 
 const db = openObDb();
+const revisions = createRevisionManager({ db });
 let settings = readSettings();
 let vaults = [];          // active vaults (deletedAt == null)
 let allVaults = [];       // including tombstones
 let vaultNotes = [];      // active notes in current vault
+let deletedVaultCount = 0; // soft-deleted notes in current vault
 let activeVaultId = '';
 let activeNoteId = '';
 let linkIndex = { backlinksById: new Map(), outgoingById: new Map() };
@@ -116,6 +129,8 @@ const els = {
     btnSyncSide: $('btn-sync-side'),
     syncIconSide: $('sync-icon-side'),
     syncTextSide: $('sync-text-side'),
+    btnTrashSide: $('btn-trash-side'),
+    trashCountBadge: $('trash-count-badge'),
     btnSyncTop: $('btn-sync-top'),
     syncIconTop: $('sync-icon-top'),
     btnHistBack: $('btn-hist-back'),
@@ -125,6 +140,7 @@ const els = {
     noteTitleInput: $('note-title-input'),
     btnToggleRead: $('btn-toggle-read'),
     btnInsertImage: $('btn-insert-image'),
+    btnNoteHistory: $('btn-note-history'),
     btnDeleteNote: $('btn-delete-note'),
     btnToggleLinks: $('btn-toggle-links'),
     conflictBanner: $('conflict-banner'),
@@ -166,6 +182,28 @@ const els = {
     syncEndpoint: $('sync-endpoint'),
     syncToken: $('sync-token'),
     syncPairInput: $('sync-pair-input'),
+    // History & Trash modals
+    historyModal: $('history-modal'),
+    historyModalTitle: $('history-modal-title'),
+    historyNoteSub: $('history-note-sub'),
+    btnHistorySnapshot: $('btn-history-snapshot'),
+    historyCurrentCard: $('history-current-card'),
+    historyList: $('history-list'),
+    historyDetailBar: $('history-detail-bar'),
+    historyModeSeg: $('history-mode-seg'),
+    btnHistoryCopy: $('btn-history-copy'),
+    btnHistorySaveCopy: $('btn-history-save-copy'),
+    btnHistoryRestore: $('btn-history-restore'),
+    historyDiffMeta: $('history-diff-meta'),
+    historyViewer: $('history-viewer'),
+    trashModal: $('trash-modal'),
+    trashSub: $('trash-sub'),
+    trashList: $('trash-list'),
+    trashDetailBar: $('trash-detail-bar'),
+    trashDetailInfo: $('trash-detail-info'),
+    btnTrashHistory: $('btn-trash-history'),
+    btnTrashRestore: $('btn-trash-restore'),
+    trashViewer: $('trash-viewer'),
     // Lightbox / Confirm / Toast
     lightbox: $('lightbox'),
     lightboxImg: $('lightbox-img'),
@@ -488,6 +526,8 @@ async function reloadVaultsAndNotes({ preserveEditorIfUnchanged = false } = {}) 
 
     const rawNotes = await db.getNotesByVault(activeVaultId);
     vaultNotes = rawNotes.filter(n => n.deletedAt == null);
+    deletedVaultCount = rawNotes.length - vaultNotes.length;
+    updateTrashBadge();
     linkIndex = buildLinkIndex(vaultNotes);
 
     const savedNoteId = settings.activeNoteByVault?.[activeVaultId];
@@ -538,6 +578,8 @@ function applyPushedMetadata({ vaults: syncedVaults = [], notes: syncedNotes = [
 async function switchVault(vaultId) {
     if (vaultId === activeVaultId) return;
     await flushPendingSave();
+    const leaving = getActiveNote();
+    if (leaving) await revisions.onLeaveNote(leaving);
     activeVaultId = vaultId;
     activeNoteId = settings.activeNoteByVault?.[vaultId] || '';
     navHistory.length = 0;
@@ -574,6 +616,8 @@ async function selectNote(noteId, { recordHistory = true, focusEditor = false } 
         return;
     }
     await flushPendingSave();
+    const leaving = getActiveNote();
+    if (leaving) await revisions.onLeaveNote(leaving);
     hideWikilinkMenu();
 
     activeNoteId = noteId;
@@ -1147,12 +1191,15 @@ async function deleteNoteById(noteId) {
     const deletingActive = target.id === activeNoteId;
     const deletedFromFolder = noteFolder(target.path);
     const now = Date.now();
+    await revisions.saveSnapshot(target, { reason: 'delete', timestamp: now });
     target.deletedAt = now;
     target.updatedAt = now;
     target.dirty = true;
     await db.patchNote(target.id, { deletedAt: now, updatedAt: now, dirty: true });
 
     vaultNotes = vaultNotes.filter(n => n.id !== target.id);
+    deletedVaultCount++;
+    updateTrashBadge();
     if (deletedFromFolder) addExplicitFolder(deletedFromFolder);
     pendingConflictMap.delete(target.id);
     linkIndex = buildLinkIndex(vaultNotes);
@@ -1541,6 +1588,9 @@ async function deleteFolder(folderPath) {
 
     if (currentTargets.length > 0) {
         const now = Date.now();
+        for (const n of currentTargets) {
+            await revisions.saveSnapshot(n, { reason: 'delete', timestamp: now });
+        }
         const patches = currentTargets.map(n => ({
             id: n.id,
             patch: { deletedAt: now, updatedAt: now, dirty: true },
@@ -1548,6 +1598,8 @@ async function deleteFolder(folderPath) {
         await db.patchNotes(patches);
 
         vaultNotes = vaultNotes.filter(n => !targetIds.has(n.id));
+        deletedVaultCount += currentTargets.length;
+        updateTrashBadge();
         for (const id of targetIds) pendingConflictMap.delete(id);
     }
 
@@ -1600,8 +1652,13 @@ async function persistEditorContentNow() {
     const nextContent = editor.getValue();
     if (nextContent === note.content) return;
 
-    const nextHash = await sha256Hex(nextContent);
     const now = Date.now();
+    const prevSnapshot = { ...note };
+    try {
+        await revisions.beforeContentChange(prevSnapshot, nextContent, { now });
+    } catch { /* snapshot failure must never block saving */ }
+
+    const nextHash = await sha256Hex(nextContent);
     note.content = nextContent;
     note.contentHash = nextHash;
     note.updatedAt = now;
@@ -1613,6 +1670,10 @@ async function persistEditorContentNow() {
         dirty: true,
     });
     if (saved) Object.assign(note, saved);
+
+    try {
+        await revisions.afterContentChange(note, { now });
+    } catch { /* ignore */ }
 
     linkIndex = buildLinkIndex(vaultNotes);
     renderLinksDock();
@@ -1694,6 +1755,7 @@ function renderActiveNote({ preserveEditorIfUnchanged = false, prevActiveContent
     els.workspace.hidden = !hasNote;
     els.btnToggleRead.hidden = !hasNote;
     els.btnInsertImage.hidden = !hasNote || isReading;
+    els.btnNoteHistory.hidden = !hasNote;
     els.btnDeleteNote.hidden = !hasNote;
     els.btnToggleLinks.hidden = !hasNote;
     els.linksDock.hidden = !hasNote;
@@ -2210,8 +2272,11 @@ async function deleteVault(vaultId) {
     await db.patchVault(v.id, { deletedAt: now, updatedAt: now, dirty: true });
 
     const notes = await db.getNotesByVault(vaultId);
-    const tombstonePatches = notes
-        .filter(n => n.deletedAt == null)
+    const activeInVault = notes.filter(n => n.deletedAt == null);
+    for (const n of activeInVault) {
+        await revisions.saveSnapshot(n, { reason: 'delete', timestamp: now });
+    }
+    const tombstonePatches = activeInVault
         .map(n => ({ id: n.id, patch: { deletedAt: now, updatedAt: now, dirty: true } }));
     if (tombstonePatches.length) await db.patchNotes(tombstonePatches);
 
@@ -2255,7 +2320,8 @@ async function refreshSettingsModal() {
 
     const stats = await db.getStats();
     els.localStatsBox.innerHTML = `
-        共 <strong>${stats.activeVaults}</strong> 个 Vault · <strong>${stats.activeNotes}</strong> 篇笔记 · <strong>${stats.imageCount}</strong> 张本地缓存图片（${formatBytes(stats.totalImageBytes)}）<br>
+        共 <strong>${stats.activeVaults}</strong> 个 Vault · <strong>${stats.activeNotes}</strong> 篇笔记 · <strong>${stats.deletedNotes}</strong> 篇已删除<br>
+        历史快照：<strong>${stats.revisionCount}</strong> 条（${formatBytes(stats.totalRevisionBytes)}） · 本地缓存图片：<strong>${stats.imageCount}</strong> 张（${formatBytes(stats.totalImageBytes)}）<br>
         待同步队列：<strong>${stats.dirtyCount}</strong> 项（笔记 ${stats.dirtyNotes} · Vault ${stats.dirtyVaults} · 图片 ${stats.pendingImages}）
     `;
 
@@ -2516,6 +2582,551 @@ async function importVaultJson(file) {
     }
 }
 
+/* ---------- Version History & Trash Recovery ---------- */
+
+let historyState = {
+    noteId: '',
+    note: null,
+    items: [],
+    selectedId: '',
+    viewMode: 'diff', // 'diff' | 'preview' | 'raw'
+    loadingCloud: false,
+    loadingContentId: '',
+};
+
+let trashState = {
+    notes: [],
+    selectedId: '',
+};
+
+function updateTrashBadge() {
+    if (!els.trashCountBadge) return;
+    if (deletedVaultCount > 0) {
+        els.trashCountBadge.textContent = deletedVaultCount > 99 ? '99+' : String(deletedVaultCount);
+        els.trashCountBadge.hidden = false;
+        els.btnTrashSide.title = `最近删除（${deletedVaultCount} 篇已删除笔记）`;
+    } else {
+        els.trashCountBadge.hidden = true;
+        els.btnTrashSide.title = '最近删除（回收站）';
+    }
+}
+
+function getSelectedHistoryItem() {
+    return historyState.items.find(r => r.id === historyState.selectedId) || null;
+}
+
+function setHistoryViewMode(mode) {
+    const clean = mode === 'preview' || mode === 'raw' ? mode : 'diff';
+    historyState.viewMode = clean;
+    els.historyModeSeg.querySelectorAll('[data-hist-mode]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.histMode === clean));
+    });
+    renderHistoryDetail();
+}
+
+function renderHistoryList() {
+    const note = historyState.note;
+    if (note) {
+        const curChars = countChars(note.content);
+        const curLabel = note.deletedAt != null ? '已删除' : '当前版本';
+        els.historyCurrentCard.innerHTML = `
+            <span class="history-current-dot">${curLabel}</span>
+            <span>${curChars} 字${historyState.loadingCloud ? ' · 正在拉取云端…' : ''}</span>
+        `;
+    } else {
+        els.historyCurrentCard.innerHTML = '';
+    }
+
+    if (!historyState.items.length) {
+        els.historyList.innerHTML = `
+            <div class="history-empty-list">
+                暂无历史版本记录<br>
+                编辑或点击右上角「保存当前快照」后，版本将自动保存在这里。
+            </div>
+        `;
+        return;
+    }
+
+    const now = Date.now();
+    const curPath = note?.path || '';
+    const curHash = note?.contentHash || '';
+    els.historyList.innerHTML = historyState.items.map(item => {
+        const isSel = item.id === historyState.selectedId;
+        const meta = getReasonMeta(item.reason);
+        const chars = item.charCount || (typeof item.content === 'string' ? countChars(item.content) : 0);
+        const sameAsCur = curHash && item.contentHash === curHash;
+        const pathChanged = curPath && item.path && item.path !== curPath;
+        const canDelete = item.source === 'local';
+        const cloudTag = item.source === 'cloud'
+            ? '<span class="history-badge is-cloud">云端</span>'
+            : (item.alsoInCloud ? '<span class="history-badge is-cloud" title="本地与云端均有备份">本地+云</span>' : '');
+        return `<div class="history-item${isSel ? ' is-selected' : ''}" role="option" tabindex="0" aria-selected="${isSel}" data-rev-id="${escapeHtml(item.id)}" title="${escapeHtml(formatFullTimestamp(item.createdAt))}">
+            <div class="history-item-top">
+                <span class="history-item-time">${escapeHtml(formatRevisionTime(item.createdAt, now))}</span>
+                ${canDelete ? `<button type="button" class="history-item-del" data-del-rev="${escapeHtml(item.id)}" title="删除此快照" aria-label="删除此快照"><svg><use href="#i-trash"/></svg></button>` : ''}
+            </div>
+            <div class="history-item-meta">
+                <span class="history-badge ${meta.cls}">${escapeHtml(meta.label)}</span>
+                ${cloudTag}
+                <span>${chars} 字${sameAsCur ? ' · 同当前' : ''}</span>
+            </div>
+            ${pathChanged ? `<div class="history-item-path">原路径：${escapeHtml(notePathWithoutExt(item.path))}</div>` : ''}
+        </div>`;
+    }).join('');
+}
+
+function renderHistoryDetail() {
+    const rev = getSelectedHistoryItem();
+    const note = historyState.note;
+
+    if (!rev) {
+        els.historyDetailBar.hidden = true;
+        els.historyDiffMeta.hidden = true;
+        els.historyViewer.innerHTML = `
+            <div class="history-viewer-empty">
+                <div>选择左侧任一历史快照以对比差异或恢复内容</div>
+                <div style="font-size:12px;">系统会在大幅删减、切换笔记、删除与同步覆写前自动为你保留快照</div>
+            </div>
+        `;
+        return;
+    }
+
+    els.historyDetailBar.hidden = false;
+    const isLoading = historyState.loadingContentId === rev.id || !rev.hasContent;
+    els.btnHistoryCopy.disabled = isLoading;
+    els.btnHistorySaveCopy.disabled = isLoading;
+    els.btnHistoryRestore.disabled = isLoading;
+    els.btnHistoryRestore.innerHTML = note?.deletedAt != null
+        ? '<svg><use href="#i-restore"/></svg>恢复为笔记'
+        : '<svg><use href="#i-restore"/></svg>恢复此版本';
+
+    if (isLoading) {
+        els.historyDiffMeta.hidden = true;
+        els.historyViewer.innerHTML = '<div class="history-viewer-empty">正在从云端加载该历史版本内容…</div>';
+        return;
+    }
+
+    const revContent = String(rev.content ?? '');
+    if (historyState.viewMode === 'diff') {
+        const currentContent = String(note?.content ?? '');
+        const { diff, html } = renderDiffHtml(revContent, currentContent);
+        els.historyDiffMeta.hidden = false;
+        els.historyDiffMeta.innerHTML = `
+            <span>对比：该历史版本（${escapeHtml(formatFullTimestamp(rev.createdAt))}）→ 当前版本</span>
+            <span class="diff-stat-group">
+                ${diff.identical
+                    ? '<span>无差异</span>'
+                    : `<span class="diff-stat-del">−${diff.removed} 行（历史中有）</span><span class="diff-stat-ins">+${diff.added} 行（当前新增）</span>`
+                }
+            </span>
+        `;
+        els.historyViewer.innerHTML = html;
+        return;
+    }
+
+    els.historyDiffMeta.hidden = true;
+    if (historyState.viewMode === 'preview') {
+        const rendered = renderMarkdown(revContent, {
+            vaultNotes,
+            getCachedImageUrl: (id) => images.getCachedUrl(id),
+        });
+        els.historyViewer.innerHTML = `<article class="markdown-body">${rendered}</article>`;
+        images.hydrateContainer(els.historyViewer);
+        return;
+    }
+
+    els.historyViewer.innerHTML = `<pre class="history-raw">${escapeHtml(revContent)}</pre>`;
+}
+
+async function selectHistoryRevision(revId) {
+    historyState.selectedId = revId;
+    const rev = getSelectedHistoryItem();
+    renderHistoryList();
+    if (!rev) {
+        renderHistoryDetail();
+        return;
+    }
+    if (rev.source === 'cloud' && !rev.hasContent) {
+        historyState.loadingContentId = rev.id;
+        renderHistoryDetail();
+        const full = await sync?.fetchRevisionContent(rev.id);
+        if (historyState.selectedId === rev.id) {
+            historyState.loadingContentId = '';
+        }
+        if (full && typeof full.content === 'string') {
+            rev.content = full.content;
+            rev.charCount = countChars(full.content);
+            rev.hasContent = true;
+        } else {
+            showToast('无法加载该云端版本内容，请检查网络', 'error');
+        }
+        if (!els.historyModal.hidden) {
+            renderHistoryList();
+            renderHistoryDetail();
+        }
+        return;
+    }
+    renderHistoryDetail();
+}
+
+async function openHistoryModal(noteId = activeNoteId) {
+    if (!noteId) return;
+    await flushPendingSave();
+    const note = vaultNotes.find(n => n.id === noteId) || await db.getNote(noteId);
+    if (!note) {
+        showToast('未找到该笔记', 'warn');
+        return;
+    }
+
+    const localRevs = await db.getRevisionsByNote(note.id);
+    const items = mergeLocalAndCloudRevisions(localRevs, []);
+    const firstDifferent = items.find(r => r.contentHash !== note.contentHash);
+    const initialSel = firstDifferent ? firstDifferent.id : (items[0]?.id || '');
+
+    historyState = {
+        noteId: note.id,
+        note: { ...note },
+        items,
+        selectedId: initialSel,
+        viewMode: note.deletedAt != null ? 'preview' : 'diff',
+        loadingCloud: Boolean(sync?.isConfigured()),
+        loadingContentId: '',
+    };
+
+    els.historyModalTitle.textContent = `历史版本 · ${noteDisplayName(note.path)}`;
+    els.historyNoteSub.textContent = note.deletedAt != null
+        ? `${notePathWithoutExt(note.path)}（已于 ${formatFullTimestamp(note.deletedAt)} 删除）`
+        : notePathWithoutExt(note.path);
+    els.btnHistorySnapshot.hidden = note.deletedAt != null;
+    els.historyModeSeg.querySelectorAll('[data-hist-mode]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.histMode === historyState.viewMode));
+    });
+
+    renderHistoryList();
+    renderHistoryDetail();
+    els.historyModal.hidden = false;
+
+    if (sync?.isConfigured()) {
+        const targetId = note.id;
+        sync.fetchNoteRevisions(targetId).then((res) => {
+            if (els.historyModal.hidden || historyState.noteId !== targetId) return;
+            historyState.loadingCloud = false;
+            if (res?.revisions?.length) {
+                const prevSelected = historyState.selectedId;
+                historyState.items = mergeLocalAndCloudRevisions(localRevs, res.revisions);
+                if (!historyState.items.some(r => r.id === prevSelected)) {
+                    const diffItem = historyState.items.find(r => r.contentHash !== historyState.note?.contentHash);
+                    historyState.selectedId = diffItem ? diffItem.id : (historyState.items[0]?.id || '');
+                }
+            }
+            renderHistoryList();
+            if (historyState.selectedId && !getSelectedHistoryItem()?.hasContent) {
+                selectHistoryRevision(historyState.selectedId);
+            } else {
+                renderHistoryDetail();
+            }
+        }).catch(() => {
+            if (historyState.noteId === targetId) {
+                historyState.loadingCloud = false;
+                renderHistoryList();
+            }
+        });
+    }
+}
+
+async function createManualSnapshotForHistory() {
+    if (!historyState.noteId) return;
+    await flushPendingSave();
+    const note = vaultNotes.find(n => n.id === historyState.noteId) || await db.getNote(historyState.noteId);
+    if (!note) return;
+    const res = await revisions.saveSnapshot(note, { reason: 'manual', pinned: true, timestamp: Date.now() });
+    const localRevs = await db.getRevisionsByNote(note.id);
+    const cloudOnly = historyState.items.filter(r => r.source === 'cloud');
+    historyState.note = { ...note };
+    historyState.items = mergeLocalAndCloudRevisions(localRevs, cloudOnly);
+    if (res.revision) historyState.selectedId = res.revision.id;
+    renderHistoryList();
+    renderHistoryDetail();
+    if (res.promoted) {
+        showToast('已将最新快照标记为手动快照（不会被自动清理）');
+    } else if (res.duplicate) {
+        showToast('当前内容已存在相同的手动快照');
+    } else {
+        showToast('已保存当前快照');
+    }
+}
+
+async function deleteHistoryRevisionById(revId) {
+    const rev = historyState.items.find(r => r.id === revId);
+    if (!rev || rev.source !== 'local') return;
+    if (rev.pinned || rev.reason === 'manual') {
+        const ok = await askConfirm({
+            title: '删除该手动快照？',
+            desc: `将永久移除 ${formatFullTimestamp(rev.createdAt)} 的本地快照。`,
+            okText: '删除快照',
+            danger: true,
+        });
+        if (!ok) return;
+    }
+    await revisions.deleteRevision(historyState.noteId, revId);
+    historyState.items = historyState.items.filter(r => r.id !== revId);
+    if (historyState.selectedId === revId) {
+        historyState.selectedId = historyState.items[0]?.id || '';
+    }
+    renderHistoryList();
+    if (historyState.selectedId) {
+        await selectHistoryRevision(historyState.selectedId);
+    } else {
+        renderHistoryDetail();
+    }
+    showToast('已删除该本地快照');
+}
+
+async function copySelectedHistoryRevision() {
+    const rev = getSelectedHistoryItem();
+    if (!rev || !rev.hasContent) return;
+    try {
+        await navigator.clipboard.writeText(rev.content);
+        showToast('已复制该历史版本原文');
+    } catch {
+        showToast('复制失败，请检查剪贴板权限', 'error');
+    }
+}
+
+async function saveSelectedHistoryRevisionAsCopy() {
+    const rev = getSelectedHistoryItem();
+    const note = historyState.note;
+    if (!rev || !rev.hasContent || !note) return;
+    await flushPendingSave();
+
+    const baseStem = notePathWithoutExt(note.path);
+    const path = makeUniquePath(`${baseStem} (历史版本 ${formatStampForCopy(rev.createdAt)})`);
+    const baseLower = noteDisplayName(path).toLowerCase();
+    const priorSameBase = vaultNotes.filter(n => noteDisplayName(n.path).toLowerCase() === baseLower);
+    const now = Date.now();
+    const copy = {
+        id: uid(),
+        vaultId: activeVaultId,
+        path,
+        content: rev.content,
+        contentHash: await sha256Hex(rev.content),
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        remoteVersion: 0,
+        baseContent: null,
+        basePath: null,
+        baseDeletedAt: null,
+        dirty: true,
+    };
+    await db.putNote(copy);
+    vaultNotes.push(copy);
+    if (priorSameBase.length === 1) {
+        await disambiguateExistingOwnerInVault(priorSameBase[0].path, new Set([copy.id]));
+    }
+    linkIndex = buildLinkIndex(vaultNotes);
+    expandFoldersForPath(path);
+    sync?.markDirty();
+    els.historyModal.hidden = true;
+    els.trashModal.hidden = true;
+    await selectNote(copy.id, { recordHistory: true });
+    showToast(`已另存为「${noteDisplayName(copy.path)}」`);
+}
+
+async function restoreSelectedHistoryRevision() {
+    const rev = getSelectedHistoryItem();
+    if (!rev || !rev.hasContent || !historyState.noteId) return;
+
+    await flushPendingSave();
+    const targetNote = vaultNotes.find(n => n.id === historyState.noteId) || await db.getNote(historyState.noteId);
+    if (!targetNote) return;
+
+    const isDeleted = targetNote.deletedAt != null;
+    if (!isDeleted && targetNote.content === rev.content) {
+        showToast('当前笔记内容已与该版本一致');
+        return;
+    }
+
+    const ok = await askConfirm({
+        title: isDeleted ? `恢复笔记「${noteDisplayName(targetNote.path)}」？` : '恢复到此历史版本？',
+        desc: isDeleted
+            ? `将把笔记以 ${formatFullTimestamp(rev.createdAt)} 的版本恢复到当前 Vault。`
+            : `将用 ${formatFullTimestamp(rev.createdAt)} 的内容替换当前笔记。恢复前会自动备份当前版本，可随时回退。`,
+        okText: isDeleted ? '恢复笔记' : '恢复此版本',
+        danger: false,
+    });
+    if (!ok) return;
+
+    const now = Date.now();
+    if (!isDeleted) {
+        await revisions.saveSnapshot(targetNote, { reason: 'before-restore', timestamp: now - 1 });
+    }
+
+    const restoredContent = String(rev.content ?? '');
+    const restoredHash = await sha256Hex(restoredContent);
+
+    if (isDeleted) {
+        const restoredPath = makeUniquePath(targetNote.path, targetNote.id);
+        const baseLower = noteDisplayName(restoredPath).toLowerCase();
+        const priorSameBase = vaultNotes.filter(n => noteDisplayName(n.path).toLowerCase() === baseLower);
+        const saved = await db.patchNote(targetNote.id, {
+            path: restoredPath,
+            content: restoredContent,
+            contentHash: restoredHash,
+            deletedAt: null,
+            updatedAt: now,
+            dirty: true,
+        });
+        if (saved && saved.vaultId === activeVaultId) {
+            vaultNotes.push(saved);
+            deletedVaultCount = Math.max(0, deletedVaultCount - 1);
+            updateTrashBadge();
+            if (priorSameBase.length === 1) {
+                await disambiguateExistingOwnerInVault(priorSameBase[0].path, new Set([saved.id]));
+            }
+            linkIndex = buildLinkIndex(vaultNotes);
+            expandFoldersForPath(saved.path);
+            sync?.markDirty();
+            els.historyModal.hidden = true;
+            els.trashModal.hidden = true;
+            await selectNote(saved.id, { recordHistory: true });
+            showToast(`已恢复笔记「${noteDisplayName(saved.path)}」`);
+        }
+        return;
+    }
+
+    targetNote.content = restoredContent;
+    targetNote.contentHash = restoredHash;
+    targetNote.updatedAt = now;
+    targetNote.dirty = true;
+    const saved = await db.patchNote(targetNote.id, {
+        content: restoredContent,
+        contentHash: restoredHash,
+        updatedAt: now,
+        dirty: true,
+    });
+    if (saved) Object.assign(targetNote, saved);
+
+    linkIndex = buildLinkIndex(vaultNotes);
+    sync?.markDirty();
+
+    if (targetNote.id === activeNoteId) {
+        if (editor) {
+            editor.setValue(targetNote.content, { preserveSelection: false, resetHistory: false });
+        }
+        updateNoteMetaStat(targetNote.content);
+        renderPreview(targetNote.content);
+        renderLinksDock();
+    }
+    renderSidebarTree();
+    els.historyModal.hidden = true;
+    showToast('已恢复到该历史版本（原内容已自动备份）');
+}
+
+/* ---------- Trash / Recently Deleted Notes Modal ---------- */
+
+function getSelectedTrashNote() {
+    return trashState.notes.find(n => n.id === trashState.selectedId) || null;
+}
+
+function renderTrashModal() {
+    const count = trashState.notes.length;
+    els.trashSub.textContent = count > 0
+        ? `当前 Vault 共有 ${count} 篇已删除笔记，点击即可预览或恢复`
+        : '误删的笔记与文件夹内容会保存在这里，随时可恢复';
+
+    if (!count) {
+        els.trashList.innerHTML = '<div class="history-empty-list">回收站为空<br>当前 Vault 没有已删除的笔记。</div>';
+        els.trashDetailBar.hidden = true;
+        els.trashViewer.innerHTML = '<div class="history-viewer-empty">暂无已删除的笔记</div>';
+        return;
+    }
+
+    const now = Date.now();
+    els.trashList.innerHTML = trashState.notes.map(note => {
+        const isSel = note.id === trashState.selectedId;
+        const folder = noteFolder(note.path);
+        const chars = countChars(note.content);
+        return `<div class="history-item${isSel ? ' is-selected' : ''}" role="option" tabindex="0" aria-selected="${isSel}" data-trash-id="${escapeHtml(note.id)}">
+            <div class="history-item-top">
+                <span class="history-item-time">${escapeHtml(noteDisplayName(note.path))}</span>
+            </div>
+            <div class="history-item-meta">
+                <span class="history-badge is-danger">已删除</span>
+                <span>${escapeHtml(formatRevisionTime(note.deletedAt, now))}</span>
+                <span>${chars} 字</span>
+            </div>
+            ${folder ? `<div class="history-item-path">${escapeHtml(folder)}</div>` : ''}
+        </div>`;
+    }).join('');
+
+    const sel = getSelectedTrashNote();
+    if (!sel) {
+        els.trashDetailBar.hidden = true;
+        els.trashViewer.innerHTML = '<div class="history-viewer-empty">选择左侧已删除的笔记进行预览或恢复</div>';
+        return;
+    }
+
+    els.trashDetailBar.hidden = false;
+    els.trashDetailInfo.textContent = `${notePathWithoutExt(sel.path)} · 删除于 ${formatFullTimestamp(sel.deletedAt)}`;
+    const rendered = renderMarkdown(sel.content || '', {
+        vaultNotes,
+        getCachedImageUrl: (id) => images.getCachedUrl(id),
+    });
+    els.trashViewer.innerHTML = `<article class="markdown-body">${rendered}</article>`;
+    images.hydrateContainer(els.trashViewer);
+}
+
+async function openTrashModal() {
+    await flushPendingSave();
+    const rawNotes = await db.getNotesByVault(activeVaultId);
+    const deleted = rawNotes
+        .filter(n => n.deletedAt != null)
+        .sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0));
+    deletedVaultCount = deleted.length;
+    updateTrashBadge();
+
+    trashState = {
+        notes: deleted,
+        selectedId: deleted[0]?.id || '',
+    };
+    renderTrashModal();
+    els.trashModal.hidden = false;
+}
+
+async function restoreDeletedNoteById(noteId) {
+    const target = await db.getNote(noteId);
+    if (!target || target.deletedAt == null) return;
+
+    const now = Date.now();
+    const restoredPath = makeUniquePath(target.path, target.id);
+    const baseLower = noteDisplayName(restoredPath).toLowerCase();
+    const priorSameBase = vaultNotes.filter(n => noteDisplayName(n.path).toLowerCase() === baseLower);
+
+    const saved = await db.patchNote(target.id, {
+        path: restoredPath,
+        deletedAt: null,
+        updatedAt: now,
+        dirty: true,
+    });
+    if (!saved) return;
+
+    if (saved.vaultId === activeVaultId) {
+        vaultNotes.push(saved);
+        deletedVaultCount = Math.max(0, deletedVaultCount - 1);
+        updateTrashBadge();
+        if (priorSameBase.length === 1) {
+            await disambiguateExistingOwnerInVault(priorSameBase[0].path, new Set([saved.id]));
+        }
+        linkIndex = buildLinkIndex(vaultNotes);
+        expandFoldersForPath(saved.path);
+        sync?.markDirty();
+        els.trashModal.hidden = true;
+        await selectNote(saved.id, { recordHistory: true });
+        showToast(`已恢复笔记「${noteDisplayName(saved.path)}」`);
+    }
+}
+
 /* ---------- Pairing URL Auto-detection (#sync=...) ---------- */
 
 async function checkPairingHash() {
@@ -2598,6 +3209,7 @@ function bindEvents() {
         openContextMenu(x, y, [
             { label: '重命名', icon: '#i-edit', run: () => promptRenameNote(noteId) },
             { label: '移动到文件夹…', icon: '#i-folder', run: () => promptMoveNote(noteId) },
+            { label: '历史版本', icon: '#i-history', run: () => openHistoryModal(noteId) },
             { label: '创建副本', icon: '#i-copy', run: () => duplicateNoteById(noteId) },
             { label: '复制双链 [[...]]', icon: '#i-link', run: () => copyNoteWikilink(noteId) },
             { label: '导出为 .md', icon: '#i-download', run: () => exportNoteMarkdown(noteId) },
@@ -2656,6 +3268,10 @@ function bindEvents() {
                 { label: '折叠全部文件夹', icon: '#i-folder', run: () => setAllFoldersCollapsed(true) },
             );
         }
+        emptyItems.push(
+            { type: 'sep' },
+            { label: '最近删除（回收站）', icon: '#i-trash', run: () => openTrashModal() },
+        );
         openContextMenu(x, y, emptyItems, null);
     };
 
@@ -2977,6 +3593,66 @@ function bindEvents() {
         els.imageFileInput.value = '';
     });
     els.btnDeleteNote.addEventListener('click', () => deleteActiveNote());
+    els.btnNoteHistory.addEventListener('click', () => openHistoryModal(activeNoteId));
+    els.btnTrashSide.addEventListener('click', () => openTrashModal());
+
+    // Version History Modal events
+    els.historyModal.addEventListener('click', (e) => {
+        if (e.target === els.historyModal) { els.historyModal.hidden = true; return; }
+        const delBtn = e.target.closest('[data-del-rev]');
+        if (delBtn) {
+            e.stopPropagation();
+            deleteHistoryRevisionById(delBtn.dataset.delRev);
+            return;
+        }
+        const item = e.target.closest('[data-rev-id]');
+        if (item) {
+            selectHistoryRevision(item.dataset.revId);
+        }
+    });
+    els.historyList.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const item = e.target.closest('[data-rev-id]');
+        if (item) {
+            e.preventDefault();
+            selectHistoryRevision(item.dataset.revId);
+        }
+    });
+    els.historyModeSeg.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-hist-mode]');
+        if (btn) setHistoryViewMode(btn.dataset.histMode);
+    });
+    els.btnHistorySnapshot.addEventListener('click', () => createManualSnapshotForHistory());
+    els.btnHistoryCopy.addEventListener('click', () => copySelectedHistoryRevision());
+    els.btnHistorySaveCopy.addEventListener('click', () => saveSelectedHistoryRevisionAsCopy());
+    els.btnHistoryRestore.addEventListener('click', () => restoreSelectedHistoryRevision());
+
+    // Trash Modal events
+    els.trashModal.addEventListener('click', (e) => {
+        if (e.target === els.trashModal) { els.trashModal.hidden = true; return; }
+        const item = e.target.closest('[data-trash-id]');
+        if (item) {
+            trashState.selectedId = item.dataset.trashId;
+            renderTrashModal();
+        }
+    });
+    els.trashList.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        const item = e.target.closest('[data-trash-id]');
+        if (item) {
+            e.preventDefault();
+            trashState.selectedId = item.dataset.trashId;
+            renderTrashModal();
+        }
+    });
+    els.btnTrashRestore.addEventListener('click', () => {
+        const sel = getSelectedTrashNote();
+        if (sel) restoreDeletedNoteById(sel.id);
+    });
+    els.btnTrashHistory.addEventListener('click', () => {
+        const sel = getSelectedTrashNote();
+        if (sel) openHistoryModal(sel.id);
+    });
 
     // Mobile format bar (preventDefault on mousedown keeps editor caret intact)
     const mobileBar = $('mobile-format-bar');
@@ -3273,6 +3949,23 @@ function bindEvents() {
         els.mdFileInput.click();
     });
     $('btn-import-json').addEventListener('click', () => els.jsonFileInput.click());
+    $('btn-open-trash-settings').addEventListener('click', () => {
+        els.settingsModal.hidden = true;
+        openTrashModal();
+    });
+    $('btn-prune-history').addEventListener('click', async () => {
+        const ok = await askConfirm({
+            title: '清理旧的自动历史快照？',
+            desc: '将为每篇笔记保留最近 5 条自动快照以及全部手动快照，更早的自动快照会被清除以释放本地空间。',
+            okText: '清理旧快照',
+            danger: true,
+        });
+        if (!ok) return;
+        const removed = await db.clearAutoRevisions({ keepLatestPerNote: 5 });
+        revisions.invalidate();
+        await refreshSettingsModal();
+        showToast(removed > 0 ? `已清理 ${removed} 条旧自动快照` : '暂无可清理的旧自动快照');
+    });
     els.mdFileInput.addEventListener('change', async () => {
         const targetFolder = pendingImportFolder;
         pendingImportFolder = '';
@@ -3385,6 +4078,8 @@ function bindEvents() {
             if (!els.promptModal.hidden) { resolvePrompt(null); return; }
             if (!els.confirmModal.hidden) { resolveConfirm(false); return; }
             if (!els.switcherModal.hidden) { closeSwitcher(); return; }
+            if (!els.historyModal.hidden) { els.historyModal.hidden = true; return; }
+            if (!els.trashModal.hidden) { els.trashModal.hidden = true; return; }
             if (!els.vaultModal.hidden) { els.vaultModal.hidden = true; return; }
             if (!els.settingsModal.hidden) { els.settingsModal.hidden = true; return; }
             if (wlState) { hideWikilinkMenu(); return; }
@@ -3420,11 +4115,22 @@ function bindEvents() {
         if (mod && !e.shiftKey && !e.altKey && key === 's') {
             e.preventDefault();
             await flushPendingSave();
+            const active = getActiveNote();
+            if (active) {
+                try { await revisions.saveSnapshot(active, { reason: 'save' }); } catch { /* ignore */ }
+            }
             if (sync?.isConfigured()) {
                 sync.syncNow({ manual: true });
             } else {
-                showToast('已保存至本地 IndexedDB');
+                showToast('已保存并更新本地快照');
             }
+            return;
+        }
+
+        // Note Version History: Shift + Cmd/Ctrl + H
+        if (mod && e.shiftKey && !e.altKey && key === 'h') {
+            e.preventDefault();
+            if (getActiveNote()) openHistoryModal(activeNoteId);
             return;
         }
 
@@ -3469,6 +4175,14 @@ function bindEvents() {
         applyGlobalSettingsToDom();
     });
     window.addEventListener('blur', () => closeContextMenu());
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+            flushPendingSave().then(() => {
+                const active = getActiveNote();
+                if (active) revisions.onLeaveNote(active).catch(() => {});
+            }).catch(() => {});
+        }
+    });
     window.addEventListener('beforeunload', () => {
         if (saveTimer) persistEditorContentNow();
     });
@@ -3502,6 +4216,9 @@ async function init() {
         },
         onPushApplied: (applied) => {
             applyPushedMetadata(applied);
+        },
+        onBeforeRemoteOverwrite: async (localNote) => {
+            await revisions.saveSnapshot(localNote, { reason: 'sync', timestamp: Date.now() });
         },
         onDataChanged: async () => {
             images.clearFailedCache();

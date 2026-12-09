@@ -26,6 +26,8 @@ const MAX_R2_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_D1_IMAGE_BYTES = 1300 * 1024;
 const MAX_BATCH_NOTES = 200;
 const MAX_BATCH_VAULTS = 50;
+const MAX_CLOUD_REVISIONS_PER_NOTE = 30;
+const CLOUD_REVISION_THROTTLE_MS = 2 * 60 * 1000;
 
 export const OB_INIT_STATEMENTS = [
     `CREATE TABLE IF NOT EXISTS ob_meta (
@@ -62,6 +64,18 @@ export const OB_INIT_STATEMENTS = [
         data       TEXT NOT NULL,
         created_at INTEGER NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS ob_note_revisions (
+        id           TEXT PRIMARY KEY,
+        note_id      TEXT NOT NULL,
+        vault_id     TEXT NOT NULL,
+        path         TEXT NOT NULL,
+        content      TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        version      INTEGER NOT NULL DEFAULT 1,
+        created_at   INTEGER NOT NULL,
+        deleted_at   INTEGER
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_ob_revisions_note ON ob_note_revisions(note_id, created_at DESC)`,
 ];
 
 function bytesToBase64(bytes) {
@@ -132,6 +146,63 @@ function mapNoteRow(r) {
 
 function imageStorageKind(env) {
     return env?.OB_IMAGES ? 'r2' : 'd1';
+}
+
+async function maybeRecordCloudRevision(db, prevRow, nextContent, nextDeletedAt) {
+    if (!prevRow || prevRow.deleted_at != null) return;
+    const prevContent = typeof prevRow.content === 'string' ? prevRow.content : '';
+    const revTime = Number(prevRow.updated_at) || Date.now();
+
+    const latest = await db.prepare(
+        `SELECT id, content_hash, path, created_at
+         FROM ob_note_revisions
+         WHERE note_id = ?
+         ORDER BY created_at DESC
+         LIMIT 1`
+    ).bind(prevRow.id).first();
+
+    if (latest && latest.content_hash === prevRow.content_hash && latest.path === prevRow.path) {
+        return;
+    }
+
+    const prevLen = prevContent.length;
+    const nextLen = String(nextContent || '').length;
+    const removed = prevLen - nextLen;
+    const largeDelete = removed >= 80 && prevLen > 0 && (removed / prevLen) >= 0.25;
+    const isDelete = nextDeletedAt != null;
+    const elapsed = latest ? (revTime - Number(latest.created_at || 0)) : Infinity;
+
+    if (latest && !isDelete && !largeDelete && elapsed < CLOUD_REVISION_THROTTLE_MS) {
+        return;
+    }
+
+    const revId = crypto.randomUUID();
+    await db.prepare(
+        `INSERT INTO ob_note_revisions
+         (id, note_id, vault_id, path, content, content_hash, version, created_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+        revId,
+        prevRow.id,
+        prevRow.vault_id,
+        prevRow.path,
+        prevContent,
+        prevRow.content_hash,
+        Number(prevRow.version) || 1,
+        revTime,
+        nextDeletedAt != null ? Number(nextDeletedAt) : null
+    ).run();
+
+    await db.prepare(
+        `DELETE FROM ob_note_revisions
+         WHERE note_id = ?
+           AND id NOT IN (
+               SELECT id FROM ob_note_revisions
+               WHERE note_id = ?
+               ORDER BY created_at DESC
+               LIMIT ?
+           )`
+    ).bind(prevRow.id, prevRow.id, MAX_CLOUD_REVISIONS_PER_NOTE).run();
 }
 
 async function handleStatus(request, env, jsonResponse) {
@@ -297,6 +368,10 @@ async function handlePush(request, env, jsonResponse) {
                 }
             }
         } else {
+            const prevRow = await env.DB.prepare(
+                `SELECT id, vault_id, path, content, content_hash, version, created_at, updated_at, deleted_at
+                 FROM ob_notes WHERE id = ? AND version = ?`
+            ).bind(n.id, expectedVersion).first();
             const seq = await nextServerSeq(env.DB);
             const res = await env.DB.prepare(
                 `UPDATE ob_notes
@@ -309,6 +384,15 @@ async function handlePush(request, env, jsonResponse) {
 
             if (Number(res?.meta?.changes || 0) === 1) {
                 appliedNotes.push({ id: n.id, version: expectedVersion + 1, seq });
+                if (prevRow && (
+                    prevRow.content_hash !== contentHash
+                    || prevRow.path !== path
+                    || (prevRow.deleted_at ?? null) !== deletedAt
+                )) {
+                    try {
+                        await maybeRecordCloudRevision(env.DB, prevRow, content, deletedAt);
+                    } catch { /* revision archival must never fail sync */ }
+                }
             } else {
                 const existing = await env.DB.prepare(
                     `SELECT id, vault_id, path, content, content_hash, version, seq, created_at, updated_at, deleted_at
@@ -481,6 +565,56 @@ async function handleImagePut(request, env, imageId, jsonResponse) {
     });
 }
 
+async function handleListNoteRevisions(request, env, noteId, jsonResponse) {
+    const res = await env.DB.prepare(
+        `SELECT id, note_id, vault_id, path, content_hash, version,
+                LENGTH(content) AS char_len, created_at, deleted_at
+         FROM ob_note_revisions
+         WHERE note_id = ?
+         ORDER BY created_at DESC
+         LIMIT 50`
+    ).bind(noteId).all();
+
+    const revisions = (res.results || []).map(r => ({
+        id: r.id,
+        noteId: r.note_id,
+        vaultId: r.vault_id,
+        path: r.path,
+        contentHash: r.content_hash,
+        version: Number(r.version) || 1,
+        charCount: Number(r.char_len) || 0,
+        createdAt: Number(r.created_at) || 0,
+        deletedAt: r.deleted_at != null ? Number(r.deleted_at) : null,
+    }));
+
+    return jsonResponse(request, env, { ok: true, revisions });
+}
+
+async function handleGetRevision(request, env, revId, jsonResponse) {
+    const r = await env.DB.prepare(
+        `SELECT id, note_id, vault_id, path, content, content_hash, version, created_at, deleted_at
+         FROM ob_note_revisions
+         WHERE id = ?`
+    ).bind(revId).first();
+    if (!r) {
+        return jsonResponse(request, env, { ok: false, message: '历史版本不存在' }, 404);
+    }
+    return jsonResponse(request, env, {
+        ok: true,
+        revision: {
+            id: r.id,
+            noteId: r.note_id,
+            vaultId: r.vault_id,
+            path: r.path,
+            content: r.content,
+            contentHash: r.content_hash,
+            version: Number(r.version) || 1,
+            createdAt: Number(r.created_at) || 0,
+            deletedAt: r.deleted_at != null ? Number(r.deleted_at) : null,
+        },
+    });
+}
+
 export async function handleMiniObRequest(request, env, url, path, { corsResponse, jsonResponse }) {
     if (path === '/api/ob/status' && request.method === 'GET') {
         return await handleStatus(request, env, jsonResponse);
@@ -490,6 +624,24 @@ export async function handleMiniObRequest(request, env, url, path, { corsRespons
     }
     if (path === '/api/ob/push' && request.method === 'POST') {
         return await handlePush(request, env, jsonResponse);
+    }
+
+    const noteRevMatch = path.match(/^\/api\/ob\/notes\/([^/]+)\/revisions$/);
+    if (noteRevMatch && request.method === 'GET') {
+        const noteId = decodeURIComponent(noteRevMatch[1]);
+        if (!ID_RE.test(noteId)) {
+            return jsonResponse(request, env, { ok: false, message: '无效的笔记 ID' }, 400);
+        }
+        return await handleListNoteRevisions(request, env, noteId, jsonResponse);
+    }
+
+    const revMatch = path.match(/^\/api\/ob\/revisions\/([^/]+)$/);
+    if (revMatch && request.method === 'GET') {
+        const revId = decodeURIComponent(revMatch[1]);
+        if (!ID_RE.test(revId)) {
+            return jsonResponse(request, env, { ok: false, message: '无效的版本 ID' }, 400);
+        }
+        return await handleGetRevision(request, env, revId, jsonResponse);
     }
 
     const imgMatch = path.match(/^\/api\/ob\/images\/([^/]+)$/);
