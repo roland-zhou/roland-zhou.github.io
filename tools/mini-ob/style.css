@@ -1110,6 +1110,7 @@ code {
     color: var(--accent);
     text-decoration: underline;
     text-underline-offset: 2px;
+    overflow-wrap: anywhere;
 }
 
 .lp-url {
@@ -1583,6 +1584,8 @@ code {
     color: var(--accent);
     text-decoration: underline;
     text-underline-offset: 2px;
+    cursor: pointer;
+    overflow-wrap: anywhere;
 }
 
 .markdown-body .md-tag {

@@ -21,22 +21,14 @@ import { noteDisplayName, notePathWithoutExt } from './db.js';
 import {
     OB_IMG_RE,
     escapeHtml,
+    safeExternalUrl,
+    matchAutolinkAt,
     parseWikilinkInner,
     resolveWikilink,
     toggleTaskAtLine,
 } from './markdown.js';
 
 /* ---------- Helpers ---------- */
-
-function safeExternalUrl(raw) {
-    try {
-        const u = new URL(raw, 'https://example.com');
-        if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') {
-            return raw;
-        }
-    } catch { /* ignore */ }
-    return null;
-}
 
 function normalizeText(text) {
     return String(text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -384,6 +376,26 @@ export function tokenizeInline(text, baseOffset = 0, depth = 0) {
             }
         }
 
+        // 4.5. Autolink: <https://...> or plain-text URL (http(s)://, www., mailto:)
+        if (ch === '<' || ch === 'h' || ch === 'H' || ch === 'w' || ch === 'W' || ch === 'm' || ch === 'M') {
+            const auto = matchAutolinkAt(str, i);
+            if (auto) {
+                flushPlain(i);
+                tokens.push({
+                    type: 'autolink',
+                    bracketed: auto.bracketed,
+                    display: auto.display,
+                    url: auto.href,
+                    rawStart: baseOffset + i,
+                    rawEnd: baseOffset + i + auto.rawLength,
+                    contentStart: baseOffset + i + (auto.bracketed ? 1 : 0),
+                });
+                i += auto.rawLength;
+                plainStart = i;
+                continue;
+            }
+        }
+
         // 5. Formatting delimiters (max nesting depth 3)
         if (depth < 3) {
             if (str.startsWith('***', i)) {
@@ -575,6 +587,11 @@ function renderActiveTokensHtml(tokens, ctx) {
             }
             case 'link':
                 return `<span class="lp-fmt">[</span><span class="lp-link-label">${escapeHtml(tok.label)}</span><span class="lp-fmt">](</span><span class="lp-url">${escapeHtml(tok.url)}</span><span class="lp-fmt">)</span>`;
+            case 'autolink':
+                if (tok.bracketed) {
+                    return `<span class="lp-fmt">&lt;</span><span class="lp-link-label lp-autolink" data-href="${escapeHtml(tok.url)}">${escapeHtml(tok.display)}</span><span class="lp-fmt">&gt;</span>`;
+                }
+                return `<span class="lp-link-label lp-autolink" data-href="${escapeHtml(tok.url)}">${escapeHtml(tok.display)}</span>`;
             case 'image':
                 return `<span class="lp-fmt">![</span><span class="lp-img-alt">${escapeHtml(tok.alt)}</span><span class="lp-fmt">](</span><span class="lp-url">${escapeHtml(tok.url)}</span><span class="lp-fmt">)</span>`;
             case 'tag':
@@ -618,6 +635,8 @@ function renderInactiveTokensHtml(tokens, ctx, lineIndex) {
                 if (!safe) return `<span data-md-start="${tok.contentStart}">${escapeHtml(tok.label)}</span>`;
                 return `<a class="md-ext-link" href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer" data-md-start="${tok.contentStart}" data-md-end="${tok.rawEnd}" title="${escapeHtml(safe)}（点击打开 · ⌥点击编辑）">${escapeHtml(tok.label)}</a>`;
             }
+            case 'autolink':
+                return `<a class="md-ext-link" href="${escapeHtml(tok.url)}" target="_blank" rel="noopener noreferrer" data-md-start="${tok.contentStart}" data-md-end="${tok.rawEnd}" title="${escapeHtml(tok.url)}（点击打开 · ⌥点击编辑）">${escapeHtml(tok.display)}</a>`;
             case 'image':
                 return renderImageWidgetHtml(tok.alt, tok.url, ctx, { showEditBtn: true, lineIndex });
             case 'tag':
@@ -1928,6 +1947,14 @@ export function createLiveEditor({
         );
     });
 
+    container.addEventListener('mousedown', (e) => {
+        // Prevent contenteditable from moving caret / triggering selectionchange before `click`
+        // when clicking interactive links or tags on inactive lines (especially on touch devices).
+        if (!e.altKey && e.target.closest('.wikilink, .md-ext-link, .md-tag')) {
+            e.preventDefault();
+        }
+    });
+
     window.addEventListener('pointerup', () => {
         if (!isPointerDown) return;
         isPointerDown = false;
@@ -2019,6 +2046,27 @@ export function createLiveEditor({
                     container.focus();
                     setDomCaret(lineIdx, col);
                 }
+                return;
+            }
+            const sel = window.getSelection();
+            if (sel && !sel.isCollapsed && sel.toString().length > 0) {
+                return;
+            }
+            e.preventDefault();
+            const safeHref = safeExternalUrl(ext.getAttribute('href') || '');
+            if (safeHref) {
+                window.open(safeHref, '_blank', 'noopener,noreferrer');
+            }
+            return;
+        }
+
+        // 5b. Cmd/Ctrl+Click on active-line autolink opens URL directly
+        const activeAuto = (e.metaKey || e.ctrlKey) ? e.target.closest('.lp-autolink[data-href]') : null;
+        if (activeAuto) {
+            e.preventDefault();
+            const safeHref = safeExternalUrl(activeAuto.dataset.href || '');
+            if (safeHref) {
+                window.open(safeHref, '_blank', 'noopener,noreferrer');
             }
             return;
         }

@@ -18,7 +18,7 @@ export function escapeHtml(str) {
         .replace(/'/g, '&#39;');
 }
 
-function safeExternalUrl(raw) {
+export function safeExternalUrl(raw) {
     try {
         const u = new URL(raw, 'https://example.com');
         if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'mailto:') {
@@ -26,6 +26,203 @@ function safeExternalUrl(raw) {
         }
     } catch { /* ignore */ }
     return null;
+}
+
+/* ---------- Plain-text Autolink Matching ---------- */
+
+const URL_HOST_PART =
+    '(?:\\[[0-9a-fA-F:]+\\]'
+    + '|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+'
+    + '|localhost(?![A-Za-z0-9-])'
+    + '|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?=:\\d{1,5}))';
+
+const URL_PATH_CHAR = "(?:[A-Za-z0-9\\-._~:/?#[\\]@!$&'()*+,;=%]|[\\p{L}\\p{N}])";
+
+const SCHEME_URL_RE = new RegExp(
+    `https?:\\/\\/${URL_HOST_PART}(?::\\d{1,5})?(?:[/?#]${URL_PATH_CHAR}*)?`,
+    'iyu'
+);
+
+const WWW_URL_RE = new RegExp(
+    `www\\.(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+(?:[A-Za-z]{2,}|xn--[A-Za-z0-9-]+)(?::\\d{1,5})?(?:[/?#]${URL_PATH_CHAR}*)?`,
+    'iyu'
+);
+
+const MAILTO_URL_RE = /mailto:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/iy;
+const ANGLE_AUTOLINK_RE = /<((?:https?:\/\/|mailto:)[^\s<>]+)>/iy;
+
+function countChar(str, ch) {
+    let n = 0;
+    for (let i = 0; i < str.length; i++) if (str[i] === ch) n++;
+    return n;
+}
+
+function hasUnclosedDelimBefore(before, delim) {
+    if (!before || !before.includes(delim)) return false;
+    if (delim === '*') {
+        const stripped = before.replace(/\*{2,}/g, '');
+        return countChar(stripped, '*') % 2 === 1;
+    }
+    let count = 0;
+    let pos = 0;
+    while ((pos = before.indexOf(delim, pos)) >= 0) {
+        count++;
+        pos += delim.length;
+    }
+    return count % 2 === 1;
+}
+
+function trimBareAutolinkUrl(raw, fullText, startIdx) {
+    let url = raw;
+    const lineStart = startIdx > 0 ? fullText.lastIndexOf('\n', startIdx - 1) + 1 : 0;
+    const before = startIdx > lineStart ? fullText.slice(lineStart, startIdx) : '';
+
+    while (url.length > 0) {
+        let trimmed = false;
+
+        for (const delim of ['***', '**', '~~', '==', '__', '*']) {
+            if (url.endsWith(delim) && hasUnclosedDelimBefore(before, delim)) {
+                url = url.slice(0, -delim.length);
+                trimmed = true;
+                break;
+            }
+        }
+        if (trimmed) continue;
+
+        const last = url[url.length - 1];
+        if (last === '.' || last === ',' || last === ';' || last === ':' || last === '!' || last === '?' || last === "'" || last === '"') {
+            url = url.slice(0, -1);
+            continue;
+        }
+        if (last === ')' && countChar(url, ')') > countChar(url, '(')) {
+            url = url.slice(0, -1);
+            continue;
+        }
+        if (last === ']' && countChar(url, ']') > countChar(url, '[')) {
+            url = url.slice(0, -1);
+            continue;
+        }
+        break;
+    }
+
+    return url;
+}
+
+/**
+ * Attempt to match a Markdown angle-bracket autolink (`<https://...>`) or
+ * plain-text URL (`https://...`, `http://...`, `www....`, `mailto:...`)
+ * starting exactly at `index` in `text`.
+ *
+ * Returns `{ display, href, rawLength, bracketed }` or `null`.
+ */
+export function matchAutolinkAt(text, index) {
+    const str = String(text || '');
+    if (index < 0 || index >= str.length) return null;
+    const ch = str[index];
+
+    if (ch === '<') {
+        ANGLE_AUTOLINK_RE.lastIndex = index;
+        const m = ANGLE_AUTOLINK_RE.exec(str);
+        if (m) {
+            const inner = m[1];
+            const safe = safeExternalUrl(inner);
+            if (safe) {
+                return {
+                    display: inner,
+                    href: safe,
+                    rawLength: m[0].length,
+                    bracketed: true,
+                };
+            }
+        }
+        return null;
+    }
+
+    const prev = index > 0 ? str[index - 1] : '';
+
+    if (ch === 'h' || ch === 'H') {
+        if (prev && /[A-Za-z0-9_]/.test(prev)) return null;
+        SCHEME_URL_RE.lastIndex = index;
+        const m = SCHEME_URL_RE.exec(str);
+        if (m) {
+            const cleaned = trimBareAutolinkUrl(m[0], str, index);
+            if (/^https?:\/\/[^/?#]+/i.test(cleaned)) {
+                const safe = safeExternalUrl(cleaned);
+                if (safe) {
+                    return {
+                        display: cleaned,
+                        href: safe,
+                        rawLength: cleaned.length,
+                        bracketed: false,
+                    };
+                }
+            }
+        }
+        return null;
+    }
+
+    if (ch === 'w' || ch === 'W') {
+        if (prev && /[A-Za-z0-9_./-]/.test(prev)) return null;
+        WWW_URL_RE.lastIndex = index;
+        const m = WWW_URL_RE.exec(str);
+        if (m) {
+            const cleaned = trimBareAutolinkUrl(m[0], str, index);
+            if (/^www\.[^/?#]+\.[^/?#]+/i.test(cleaned)) {
+                const safe = safeExternalUrl(`https://${cleaned}`);
+                if (safe) {
+                    return {
+                        display: cleaned,
+                        href: safe,
+                        rawLength: cleaned.length,
+                        bracketed: false,
+                    };
+                }
+            }
+        }
+        return null;
+    }
+
+    if (ch === 'm' || ch === 'M') {
+        if (prev && /[A-Za-z0-9_]/.test(prev)) return null;
+        MAILTO_URL_RE.lastIndex = index;
+        const m = MAILTO_URL_RE.exec(str);
+        if (m) {
+            const cleaned = trimBareAutolinkUrl(m[0], str, index);
+            const safe = safeExternalUrl(cleaned);
+            if (safe) {
+                return {
+                    display: cleaned,
+                    href: safe,
+                    rawLength: cleaned.length,
+                    bracketed: false,
+                };
+            }
+        }
+        return null;
+    }
+
+    return null;
+}
+
+function replaceAutolinks(str, replacer) {
+    let out = '';
+    let last = 0;
+    let i = 0;
+    while (i < str.length) {
+        const ch = str[i];
+        if (ch === '<' || ch === 'h' || ch === 'H' || ch === 'w' || ch === 'W' || ch === 'm' || ch === 'M') {
+            const m = matchAutolinkAt(str, i);
+            if (m) {
+                out += str.slice(last, i) + replacer(m);
+                i += m.rawLength;
+                last = i;
+                continue;
+            }
+        }
+        i++;
+    }
+    if (last === 0) return str;
+    return out + str.slice(last);
 }
 
 /* ---------- Wikilink Parsing & Resolution ---------- */
@@ -497,6 +694,11 @@ function renderInline(text, ctx) {
         if (!safe) return escapeHtml(label);
         return stash(`<a class="md-ext-link" href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`);
     });
+
+    // 4.5. Autolinks: <https://...>, <mailto:...>, and bare http(s):// / www. / mailto: URLs
+    working = replaceAutolinks(working, (match) =>
+        stash(`<a class="md-ext-link" href="${escapeHtml(match.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(match.display)}</a>`)
+    );
 
     // Escape remaining raw HTML
     working = escapeHtml(working);
