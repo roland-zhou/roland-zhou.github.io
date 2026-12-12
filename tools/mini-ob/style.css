@@ -21,6 +21,7 @@
     --warn: #9a6518;
     --warn-bg: #fdf1dc;
     --warn-line: #ebd2a2;
+    --dirty-dot: rgba(154, 101, 24, 0.34);
     --ok: #2e8b57;
     --diff-ins-bg: rgba(46, 139, 87, 0.13);
     --diff-ins-ink: #1f6b40;
@@ -60,6 +61,7 @@
         --warn: #f2be6b;
         --warn-bg: rgba(242, 190, 107, 0.13);
         --warn-line: rgba(242, 190, 107, 0.3);
+        --dirty-dot: rgba(242, 190, 107, 0.28);
         --ok: #4ade80;
         --diff-ins-bg: rgba(74, 222, 128, 0.14);
         --diff-ins-ink: #86efac;
@@ -93,6 +95,7 @@
     --warn: #f2be6b;
     --warn-bg: rgba(242, 190, 107, 0.13);
     --warn-line: rgba(242, 190, 107, 0.3);
+    --dirty-dot: rgba(242, 190, 107, 0.28);
     --ok: #4ade80;
     --diff-ins-bg: rgba(74, 222, 128, 0.14);
     --diff-ins-ink: #86efac;
@@ -545,10 +548,10 @@ code {
 }
 
 .tree-dirty-dot {
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
     border-radius: 50%;
-    background: var(--warn);
+    background: var(--dirty-dot);
     flex-shrink: 0;
 }
 
