@@ -1684,6 +1684,11 @@ export function createLiveEditor({
 
         const mod = e.metaKey || e.ctrlKey;
         const keyLower = e.key.toLowerCase();
+        const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+        const isWordMod = isMac
+            ? (e.altKey && !e.metaKey && !e.ctrlKey)
+            : (e.ctrlKey && !e.metaKey && !e.altKey);
+        const hasWordChar = (str) => /[\p{L}\p{N}_]/u.test(str);
 
         // Undo / Redo
         if (mod && !e.altKey && keyLower === 'z') {
@@ -1788,8 +1793,8 @@ export function createLiveEditor({
             return;
         }
 
-        // Backspace at col 0 or across multi-line selection
-        if (e.key === 'Backspace' && !mod && !e.altKey) {
+        // Backspace at col 0, word/line boundary, or across multi-line selection
+        if (e.key === 'Backspace' && ((!mod && !e.altKey) || isWordMod || (isMac && e.metaKey && !e.altKey && !e.ctrlKey))) {
             preferredCaretX = null;
             const sel = readDomSelection() || {
                 start: lastSelection.start,
@@ -1805,15 +1810,25 @@ export function createLiveEditor({
             }
             if (sel.collapsed && sel.startLC.col === 0) {
                 e.preventDefault();
-                if (sel.startLC.line > 0) {
+                // Cmd+Backspace at line start on macOS is a no-op; plain/word Backspace joins with previous line
+                if (!(isMac && e.metaKey) && sel.startLC.line > 0) {
                     replaceRange(sel.start - 1, sel.start, '');
                 }
                 return;
             }
+            if (isWordMod && sel.collapsed && sel.startLC.col > 0) {
+                const before = (lines[sel.startLC.line] || '').slice(0, sel.startLC.col);
+                if (!hasWordChar(before)) {
+                    e.preventDefault();
+                    const lineStart = lineColToOffset(lines, sel.startLC.line, 0);
+                    replaceRange(lineStart, sel.start, '');
+                    return;
+                }
+            }
         }
 
-        // Delete at end of line or across multi-line selection
-        if (e.key === 'Delete' && !mod && !e.altKey) {
+        // Delete at end of line, word boundary, or across multi-line selection
+        if (e.key === 'Delete' && ((!mod && !e.altKey) || isWordMod)) {
             preferredCaretX = null;
             const sel = readDomSelection() || {
                 start: lastSelection.start,
@@ -1827,12 +1842,83 @@ export function createLiveEditor({
                 replaceRange(sel.start, sel.end, '');
                 return;
             }
-            if (sel.collapsed && sel.startLC.col === (lines[sel.startLC.line]?.length || 0)) {
+            const lineLen = lines[sel.startLC.line]?.length || 0;
+            if (sel.collapsed && sel.startLC.col >= lineLen) {
                 e.preventDefault();
                 if (sel.startLC.line < lines.length - 1) {
                     replaceRange(sel.start, sel.start + 1, '');
                 }
                 return;
+            }
+            if (isWordMod && sel.collapsed && sel.startLC.col < lineLen) {
+                const after = (lines[sel.startLC.line] || '').slice(sel.startLC.col);
+                if (!hasWordChar(after)) {
+                    e.preventDefault();
+                    const lineEnd = lineColToOffset(lines, sel.startLC.line, lineLen);
+                    replaceRange(sel.start, lineEnd, '');
+                    return;
+                }
+            }
+        }
+
+        // Word-by-word ArrowLeft / ArrowRight across line boundaries (Option+Left/Right on macOS, Ctrl+Left/Right on Win/Linux)
+        if (isWordMod && !e.shiftKey && e.key === 'ArrowLeft') {
+            preferredCaretX = null;
+            const sel = readDomSelection();
+            if (sel && !sel.collapsed && sel.startLC.line !== sel.endLC.line) {
+                e.preventDefault();
+                setDomCaret(sel.startLC.line, sel.startLC.col);
+                scrollCaretIntoView();
+                return;
+            }
+            if (sel && sel.collapsed) {
+                const { line, col } = sel.startLC;
+                if (col === 0) {
+                    e.preventDefault();
+                    if (line > 0) {
+                        const prevLine = line - 1;
+                        setDomCaret(prevLine, lines[prevLine].length);
+                        scrollCaretIntoView();
+                    }
+                    return;
+                }
+                const before = (lines[line] || '').slice(0, col);
+                if (!hasWordChar(before)) {
+                    e.preventDefault();
+                    setDomCaret(line, 0);
+                    scrollCaretIntoView();
+                    return;
+                }
+            }
+        }
+
+        if (isWordMod && !e.shiftKey && e.key === 'ArrowRight') {
+            preferredCaretX = null;
+            const sel = readDomSelection();
+            if (sel && !sel.collapsed && sel.startLC.line !== sel.endLC.line) {
+                e.preventDefault();
+                setDomCaret(sel.endLC.line, sel.endLC.col);
+                scrollCaretIntoView();
+                return;
+            }
+            if (sel && sel.collapsed) {
+                const { line, col } = sel.startLC;
+                const lineText = lines[line] || '';
+                if (col >= lineText.length) {
+                    e.preventDefault();
+                    if (line < lines.length - 1) {
+                        setDomCaret(line + 1, 0);
+                        scrollCaretIntoView();
+                    }
+                    return;
+                }
+                const after = lineText.slice(col);
+                if (!hasWordChar(after)) {
+                    e.preventDefault();
+                    setDomCaret(line, lineText.length);
+                    scrollCaretIntoView();
+                    return;
+                }
             }
         }
 

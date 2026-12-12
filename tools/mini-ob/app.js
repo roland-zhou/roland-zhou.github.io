@@ -51,6 +51,7 @@ import {
 } from './history.js';
 
 const RELEASES = [
+    { version: '1.6.4', note: '修复编辑状态下按 Option/Alt + ←/→ 被全局历史后退/前进快捷键劫持的问题：编辑区内恢复系统原生按词移动光标，并优化跨行按词跳转与删词边界；历史后退/前进支持 ⌥⌘←/→（Ctrl+Alt+←/→），非编辑态下仍支持 ⌥/Alt + ←/→' },
     { version: '1.6.3', note: '支持自动识别纯文本链接（http(s)://、www.、mailto: 与 <URL>），实时编辑与阅读模式下均可直接点击打开' },
     { version: '1.6.2', note: '移除应用图标圆角矩形裁切，改为满铺纯色底色（同步更新 SVG 与 PNG 图标）' },
     { version: '1.6.1', note: '移除顶栏重复的文件名输入框，仅保留正文顶部的 Obsidian 风格行内标题（顶栏仅在子目录笔记中显示所在目录面包屑）' },
@@ -4451,6 +4452,24 @@ function bindEvents() {
         if (e.target === els.promptModal) resolvePrompt(null);
     });
 
+    function isEditableTarget(target) {
+        const el = target instanceof Element
+            ? target
+            : (target?.parentElement || document.activeElement);
+        if (!el) return false;
+        if (el.isContentEditable) return true;
+        const tag = el.tagName;
+        if (tag === 'TEXTAREA') return !el.readOnly && !el.disabled;
+        if (tag === 'INPUT') {
+            const type = (el.type || 'text').toLowerCase();
+            if (['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'range', 'color'].includes(type)) {
+                return false;
+            }
+            return !el.readOnly && !el.disabled;
+        }
+        return false;
+    }
+
     // Global Keyboard Shortcuts
     window.addEventListener('keydown', async (e) => {
         if (ctxMenuState && !els.contextMenu.hidden && !els.contextMenu.contains(document.activeElement)) {
@@ -4561,15 +4580,18 @@ function bindEvents() {
             return;
         }
 
-        // History Back / Forward: Alt + ArrowLeft / ArrowRight
-        if (e.altKey && !mod && !e.shiftKey && e.key === 'ArrowLeft') {
-            e.preventDefault();
-            navigateHistory(-1);
-            return;
-        }
-        if (e.altKey && !mod && !e.shiftKey && e.key === 'ArrowRight') {
-            e.preventDefault();
-            navigateHistory(1);
+        // History Back / Forward:
+        // - Cmd/Ctrl + Option/Alt + ArrowLeft / ArrowRight works everywhere outside modals (Obsidian convention)
+        // - Plain Option/Alt + ArrowLeft / ArrowRight only triggers outside editable fields,
+        //   preserving macOS Option+Left/Right word-by-word cursor navigation while editing.
+        if (e.altKey && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+            if (hasBlockingModal || !els.switcherModal.hidden) return;
+            const allowPlainAlt = !mod && !isEditableTarget(e.target);
+            if (mod || allowPlainAlt) {
+                e.preventDefault();
+                navigateHistory(e.key === 'ArrowLeft' ? -1 : 1);
+                return;
+            }
         }
     });
 
