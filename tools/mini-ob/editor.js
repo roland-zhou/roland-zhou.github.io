@@ -557,7 +557,61 @@ function collectLineImages(tokens) {
     return imgs;
 }
 
-function renderActiveTokensHtml(tokens, ctx) {
+function isLinkTokenExpanded(tok, colRange) {
+    if (!colRange) return false;
+    // Bare plain-text autolinks (without < >) expand inclusively at boundaries so typing at the end extends the URL seamlessly.
+    if (tok.type === 'autolink' && !tok.bracketed) {
+        if (colRange.start === colRange.end) {
+            return colRange.start >= tok.rawStart && colRange.start <= tok.rawEnd;
+        }
+        return colRange.start <= tok.rawEnd && colRange.end >= tok.rawStart;
+    }
+    // Delimited links ([label](url) and <url>) stay collapsed when caret sits outside or directly behind them,
+    // expanding only when the caret moves inside (rawStart, rawEnd).
+    if (colRange.start === colRange.end) {
+        return colRange.start > tok.rawStart && colRange.start < tok.rawEnd;
+    }
+    return colRange.start < tok.rawEnd && colRange.end > tok.rawStart;
+}
+
+function collectLinkTokens(tokens, out = []) {
+    for (const t of tokens) {
+        if (t.type === 'link') {
+            if (safeExternalUrl(t.url)) out.push(t);
+        } else if (t.type === 'autolink') {
+            out.push(t);
+        } else if (t.children) {
+            collectLinkTokens(t.children, out);
+        }
+    }
+    return out;
+}
+
+function computeExpandedLinkSig(tokens, colRange) {
+    const links = collectLinkTokens(tokens);
+    if (!links.length) return '';
+    const expanded = [];
+    for (const tok of links) {
+        if (isLinkTokenExpanded(tok, colRange)) {
+            expanded.push(`${tok.rawStart}:${tok.rawEnd}`);
+        }
+    }
+    return expanded.join('|');
+}
+
+function renderCollapsedExtLinkHtml(tok, rawLine, { isInlineActive = false } = {}) {
+    const isAuto = tok.type === 'autolink';
+    const href = isAuto ? tok.url : safeExternalUrl(tok.url);
+    if (!href) return null;
+    const display = isAuto ? tok.display : tok.label;
+    const cls = isInlineActive ? 'md-ext-link lp-inline-link' : 'md-ext-link';
+    const activeAttrs = isInlineActive
+        ? ` contenteditable="false" data-raw-md="${escapeHtml(rawLine.slice(tok.rawStart, tok.rawEnd))}"`
+        : '';
+    return `<a class="${cls}" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"${activeAttrs} data-md-start="${tok.rawStart}" data-md-content-start="${tok.contentStart}" data-md-end="${tok.rawEnd}" data-link-url="${escapeHtml(href)}" aria-label="${escapeHtml(display)} (${escapeHtml(href)})">${escapeHtml(display)}</a>`;
+}
+
+function renderActiveTokensHtml(tokens, ctx, rawLine = '', activeColRange = null) {
     return tokens.map(tok => {
         switch (tok.type) {
             case 'text':
@@ -565,15 +619,15 @@ function renderActiveTokensHtml(tokens, ctx) {
             case 'code':
                 return `<span class="lp-fmt">\`</span><code class="lp-inline-code">${escapeHtml(tok.code)}</code><span class="lp-fmt">\`</span>`;
             case 'strong-em':
-                return `<span class="lp-fmt">${tok.delim}</span><strong class="lp-strong"><em class="lp-em">${renderActiveTokensHtml(tok.children, ctx)}</em></strong><span class="lp-fmt">${tok.delim}</span>`;
+                return `<span class="lp-fmt">${tok.delim}</span><strong class="lp-strong"><em class="lp-em">${renderActiveTokensHtml(tok.children, ctx, rawLine, activeColRange)}</em></strong><span class="lp-fmt">${tok.delim}</span>`;
             case 'strong':
-                return `<span class="lp-fmt">${tok.delim}</span><strong class="lp-strong">${renderActiveTokensHtml(tok.children, ctx)}</strong><span class="lp-fmt">${tok.delim}</span>`;
+                return `<span class="lp-fmt">${tok.delim}</span><strong class="lp-strong">${renderActiveTokensHtml(tok.children, ctx, rawLine, activeColRange)}</strong><span class="lp-fmt">${tok.delim}</span>`;
             case 'em':
-                return `<span class="lp-fmt">${tok.delim}</span><em class="lp-em">${renderActiveTokensHtml(tok.children, ctx)}</em><span class="lp-fmt">${tok.delim}</span>`;
+                return `<span class="lp-fmt">${tok.delim}</span><em class="lp-em">${renderActiveTokensHtml(tok.children, ctx, rawLine, activeColRange)}</em><span class="lp-fmt">${tok.delim}</span>`;
             case 'del':
-                return `<span class="lp-fmt">${tok.delim}</span><del class="lp-del">${renderActiveTokensHtml(tok.children, ctx)}</del><span class="lp-fmt">${tok.delim}</span>`;
+                return `<span class="lp-fmt">${tok.delim}</span><del class="lp-del">${renderActiveTokensHtml(tok.children, ctx, rawLine, activeColRange)}</del><span class="lp-fmt">${tok.delim}</span>`;
             case 'mark':
-                return `<span class="lp-fmt">${tok.delim}</span><mark class="lp-mark">${renderActiveTokensHtml(tok.children, ctx)}</mark><span class="lp-fmt">${tok.delim}</span>`;
+                return `<span class="lp-fmt">${tok.delim}</span><mark class="lp-mark">${renderActiveTokensHtml(tok.children, ctx, rawLine, activeColRange)}</mark><span class="lp-fmt">${tok.delim}</span>`;
             case 'wikilink': {
                 const pipeIdx = tok.inner.indexOf('|');
                 const resolved = resolveWikilink(tok.parsed.target, ctx.vaultNotes);
@@ -585,9 +639,20 @@ function renderActiveTokensHtml(tokens, ctx) {
                 }
                 return `<span class="lp-fmt">[[</span><span class="${cls}">${escapeHtml(tok.inner)}</span><span class="lp-fmt">]]</span>`;
             }
-            case 'link':
-                return `<span class="lp-fmt">[</span><span class="lp-link-label">${escapeHtml(tok.label)}</span><span class="lp-fmt">](</span><span class="lp-url">${escapeHtml(tok.url)}</span><span class="lp-fmt">)</span>`;
+            case 'link': {
+                const safe = safeExternalUrl(tok.url);
+                if (safe && !isLinkTokenExpanded(tok, activeColRange)) {
+                    const collapsed = renderCollapsedExtLinkHtml(tok, rawLine, { isInlineActive: true });
+                    if (collapsed) return collapsed;
+                }
+                const hrefAttr = safe ? ` data-href="${escapeHtml(safe)}"` : '';
+                return `<span class="lp-fmt">[</span><span class="lp-link-label"${hrefAttr}>${escapeHtml(tok.label)}</span><span class="lp-fmt">](</span><span class="lp-url"${hrefAttr}>${escapeHtml(tok.url)}</span><span class="lp-fmt">)</span>`;
+            }
             case 'autolink':
+                if (!isLinkTokenExpanded(tok, activeColRange)) {
+                    const collapsed = renderCollapsedExtLinkHtml(tok, rawLine, { isInlineActive: true });
+                    if (collapsed) return collapsed;
+                }
                 if (tok.bracketed) {
                     return `<span class="lp-fmt">&lt;</span><span class="lp-link-label lp-autolink" data-href="${escapeHtml(tok.url)}">${escapeHtml(tok.display)}</span><span class="lp-fmt">&gt;</span>`;
                 }
@@ -602,7 +667,7 @@ function renderActiveTokensHtml(tokens, ctx) {
     }).join('');
 }
 
-function renderInactiveTokensHtml(tokens, ctx, lineIndex) {
+function renderInactiveTokensHtml(tokens, ctx, lineIndex, rawLine = '') {
     return tokens.map(tok => {
         switch (tok.type) {
             case 'text':
@@ -610,15 +675,15 @@ function renderInactiveTokensHtml(tokens, ctx, lineIndex) {
             case 'code':
                 return `<code data-md-start="${tok.contentStart}">${escapeHtml(tok.code)}</code>`;
             case 'strong-em':
-                return `<strong><em>${renderInactiveTokensHtml(tok.children, ctx, lineIndex)}</em></strong>`;
+                return `<strong><em>${renderInactiveTokensHtml(tok.children, ctx, lineIndex, rawLine)}</em></strong>`;
             case 'strong':
-                return `<strong>${renderInactiveTokensHtml(tok.children, ctx, lineIndex)}</strong>`;
+                return `<strong>${renderInactiveTokensHtml(tok.children, ctx, lineIndex, rawLine)}</strong>`;
             case 'em':
-                return `<em>${renderInactiveTokensHtml(tok.children, ctx, lineIndex)}</em>`;
+                return `<em>${renderInactiveTokensHtml(tok.children, ctx, lineIndex, rawLine)}</em>`;
             case 'del':
-                return `<del>${renderInactiveTokensHtml(tok.children, ctx, lineIndex)}</del>`;
+                return `<del>${renderInactiveTokensHtml(tok.children, ctx, lineIndex, rawLine)}</del>`;
             case 'mark':
-                return `<mark>${renderInactiveTokensHtml(tok.children, ctx, lineIndex)}</mark>`;
+                return `<mark>${renderInactiveTokensHtml(tok.children, ctx, lineIndex, rawLine)}</mark>`;
             case 'wikilink': {
                 const { parsed } = tok;
                 const resolved = resolveWikilink(parsed.target, ctx.vaultNotes);
@@ -631,12 +696,12 @@ function renderInactiveTokensHtml(tokens, ctx, lineIndex) {
                 return `<a href="#" class="${cls}" data-wikilink="${escapeHtml(parsed.target)}"${noteIdAttr} data-md-start="${tok.rawStart}" data-md-end="${tok.rawEnd}" title="${escapeHtml(title)}">${escapeHtml(display)}</a>`;
             }
             case 'link': {
-                const safe = safeExternalUrl(tok.url);
-                if (!safe) return `<span data-md-start="${tok.contentStart}">${escapeHtml(tok.label)}</span>`;
-                return `<a class="md-ext-link" href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer" data-md-start="${tok.contentStart}" data-md-end="${tok.rawEnd}" title="${escapeHtml(safe)}（点击打开 · ⌥点击编辑）">${escapeHtml(tok.label)}</a>`;
+                const collapsed = renderCollapsedExtLinkHtml(tok, rawLine, { isInlineActive: false });
+                if (!collapsed) return `<span data-md-start="${tok.contentStart}">${escapeHtml(tok.label)}</span>`;
+                return collapsed;
             }
             case 'autolink':
-                return `<a class="md-ext-link" href="${escapeHtml(tok.url)}" target="_blank" rel="noopener noreferrer" data-md-start="${tok.contentStart}" data-md-end="${tok.rawEnd}" title="${escapeHtml(tok.url)}（点击打开 · ⌥点击编辑）">${escapeHtml(tok.display)}</a>`;
+                return renderCollapsedExtLinkHtml(tok, rawLine, { isInlineActive: false });
             case 'image':
                 return renderImageWidgetHtml(tok.alt, tok.url, ctx, { showEditBtn: true, lineIndex });
             case 'tag':
@@ -647,7 +712,7 @@ function renderInactiveTokensHtml(tokens, ctx, lineIndex) {
     }).join('');
 }
 
-function renderActiveLineInnerHtml(rawLine, meta, ctx) {
+function renderActiveLineInnerHtml(rawLine, meta, ctx, activeColRange = null) {
     if (!rawLine) return '<br>';
     if (meta.kind === 'hr') {
         return `<span class="lp-fmt lp-fmt-hr">${escapeHtml(rawLine)}</span>`;
@@ -659,10 +724,10 @@ function renderActiveLineInnerHtml(rawLine, meta, ctx) {
         const fmtCls = meta.kind === 'heading'
             ? 'lp-fmt lp-fmt-h'
             : (meta.kind === 'quote' ? 'lp-fmt lp-fmt-quote' : 'lp-fmt lp-fmt-list');
-        return `<span class="${fmtCls}">${escapeHtml(prefix)}</span>${renderActiveTokensHtml(tokens, ctx)}`;
+        return `<span class="${fmtCls}">${escapeHtml(prefix)}</span>${renderActiveTokensHtml(tokens, ctx, rawLine, activeColRange)}`;
     }
     const tokens = tokenizeInline(rawLine, 0);
-    return renderActiveTokensHtml(tokens, ctx);
+    return renderActiveTokensHtml(tokens, ctx, rawLine, activeColRange);
 }
 
 function renderInactiveLineHtml(rawLine, meta, lineIndex, ctx) {
@@ -682,7 +747,7 @@ function renderInactiveLineHtml(rawLine, meta, lineIndex, ctx) {
     }
     const tokens = tokenizeInline(meta.text, meta.prefixLen);
     const bodyHtml = tokens.length
-        ? renderInactiveTokensHtml(tokens, ctx, lineIndex)
+        ? renderInactiveTokensHtml(tokens, ctx, lineIndex, rawLine)
         : '<br>';
 
     if (meta.kind === 'task') {
@@ -738,13 +803,80 @@ function getLineClasses(meta, isActive) {
 
 /* ---------- DOM Caret & Selection Utilities ---------- */
 
-function getCharOffsetIn(rootEl, targetNode, targetOffset) {
+function countRealChars(str, limit = str.length) {
+    const end = Math.min(limit, str.length);
+    let n = 0;
+    for (let i = 0; i < end; i++) {
+        if (str.charCodeAt(i) !== 0x200B) n++;
+    }
+    return n;
+}
+
+function getNodeRawLength(node) {
+    if (!node) return 0;
+    if (node.nodeType === Node.TEXT_NODE) {
+        return countRealChars(node.nodeValue || '');
+    }
+    if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.dataset && node.dataset.rawMd != null) {
+            return node.dataset.rawMd.length;
+        }
+        let sum = 0;
+        for (let c = node.firstChild; c; c = c.nextSibling) {
+            sum += getNodeRawLength(c);
+        }
+        return sum;
+    }
+    return 0;
+}
+
+function ensureCollapsedLinkCaretAnchors(textEl) {
+    if (!textEl) return;
+    const collapsedLinks = textEl.querySelectorAll('[data-raw-md]');
+    if (!collapsedLinks.length) return;
+
+    // Collect leaf units in document order: editable text nodes and atomic [data-raw-md] elements.
+    const units = [];
+    const collect = (node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+            if (node.nodeValue && node.nodeValue.length > 0) {
+                units.push({ type: 'text', node });
+            }
+            return;
+        }
+        if (node.nodeType === Node.ELEMENT_NODE) {
+            if (node.dataset && node.dataset.rawMd != null) {
+                units.push({ type: 'raw', node });
+                return;
+            }
+            for (let c = node.firstChild; c; c = c.nextSibling) {
+                collect(c);
+            }
+        }
+    };
+    collect(textEl);
+
+    for (let i = 0; i < units.length; i++) {
+        if (units[i].type !== 'raw') continue;
+        const el = units[i].node;
+        const prev = units[i - 1];
+        const next = units[i + 1];
+        if (!prev || prev.type === 'raw') {
+            el.parentNode.insertBefore(document.createTextNode('\u200B'), el);
+        }
+        if (!next) {
+            el.parentNode.insertBefore(document.createTextNode('\u200B'), el.nextSibling);
+        }
+    }
+}
+
+function getPlainCharOffsetIn(rootEl, targetNode, targetOffset) {
     if (!rootEl) return 0;
     if (targetNode === rootEl) {
         let acc = 0;
         const limit = Math.min(targetOffset, rootEl.childNodes.length);
         for (let i = 0; i < limit; i++) {
-            acc += (rootEl.childNodes[i].textContent || '').length;
+            acc += countRealChars(rootEl.childNodes[i].textContent || '');
         }
         return acc;
     }
@@ -753,43 +885,179 @@ function getCharOffsetIn(rootEl, targetNode, targetOffset) {
     let node;
     while ((node = walker.nextNode())) {
         if (node === targetNode) {
-            return acc + Math.min(targetOffset, node.nodeValue.length);
+            return acc + countRealChars(node.nodeValue || '', targetOffset);
         }
-        // Check if targetNode is an element containing `node` or before `node`
         if (targetNode.nodeType === Node.ELEMENT_NODE) {
             const rel = targetNode.compareDocumentPosition(node);
             if (rel & Node.DOCUMENT_POSITION_FOLLOWING) {
-                // `node` is after targetNode's start; if targetOffset is 0 stop now
                 if (targetOffset === 0) return acc;
             }
         }
-        acc += node.nodeValue.length;
+        acc += countRealChars(node.nodeValue || '');
     }
-    // Fallback using Range if targetNode is an inner element
     try {
         const range = document.createRange();
         range.setStart(rootEl, 0);
         range.setEnd(targetNode, targetOffset);
-        return range.toString().length;
+        return countRealChars(range.toString());
     } catch {
         return acc;
     }
 }
 
+function getCharOffsetIn(rootEl, targetNode, targetOffset) {
+    if (!rootEl) return 0;
+    if (!rootEl.querySelector?.('[data-raw-md]')) {
+        return getPlainCharOffsetIn(rootEl, targetNode, targetOffset);
+    }
+
+    // If targetNode falls inside a collapsed [data-raw-md] element (e.g. vertical caret probing),
+    // map proportionally into the raw token range.
+    const targetEl = targetNode.nodeType === Node.ELEMENT_NODE ? targetNode : targetNode.parentElement;
+    const rawHost = targetEl?.closest?.('[data-raw-md]');
+    if (rawHost && rootEl.contains(rawHost)) {
+        let beforeAcc = 0;
+        let foundHost = false;
+        const measureBefore = (node) => {
+            if (foundHost) return;
+            if (node === rawHost) {
+                foundHost = true;
+                return;
+            }
+            if (node.nodeType === Node.TEXT_NODE) {
+                beforeAcc += countRealChars(node.nodeValue || '');
+                return;
+            }
+            if (node.nodeType === Node.ELEMENT_NODE) {
+                if (node.dataset && node.dataset.rawMd != null) {
+                    beforeAcc += node.dataset.rawMd.length;
+                    return;
+                }
+                for (let c = node.firstChild; c && !foundHost; c = c.nextSibling) {
+                    measureBefore(c);
+                }
+            }
+        };
+        measureBefore(rootEl);
+
+        const rawLen = rawHost.dataset.rawMd.length;
+        const dispLen = (rawHost.textContent || '').length;
+        const innerOff = getPlainCharOffsetIn(rawHost, targetNode, targetOffset);
+        if (dispLen === 0 || innerOff <= 0) return beforeAcc;
+        if (innerOff >= dispLen) return beforeAcc + rawLen;
+        const mapped = Math.round((innerOff / dispLen) * rawLen);
+        return beforeAcc + Math.max(1, Math.min(rawLen - 1, mapped));
+    }
+
+    let acc = 0;
+    let found = false;
+    const walk = (node) => {
+        if (found) return;
+        if (node === targetNode) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                acc += countRealChars(node.nodeValue || '', targetOffset);
+            } else if (node.nodeType === Node.ELEMENT_NODE) {
+                const limit = Math.min(targetOffset, node.childNodes.length);
+                for (let i = 0; i < limit; i++) {
+                    acc += getNodeRawLength(node.childNodes[i]);
+                }
+            }
+            found = true;
+            return;
+        }
+        if (node.nodeType === Node.TEXT_NODE) {
+            acc += countRealChars(node.nodeValue || '');
+            return;
+        }
+        if (node.nodeType === Node.ELEMENT_NODE) {
+            if (node.dataset && node.dataset.rawMd != null) {
+                acc += node.dataset.rawMd.length;
+                return;
+            }
+            for (let c = node.firstChild; c && !found; c = c.nextSibling) {
+                walk(c);
+            }
+        }
+    };
+    walk(rootEl);
+    return acc;
+}
+
 function findDomPointForOffset(rootEl, targetOffset) {
     if (!rootEl) return null;
-    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+    if (!rootEl.querySelector?.('[data-raw-md]')) {
+        const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+        let acc = 0;
+        let lastText = null;
+        let node;
+        while ((node = walker.nextNode())) {
+            const len = node.nodeValue.length;
+            if (acc + len >= targetOffset) {
+                return { node, offset: Math.max(0, targetOffset - acc) };
+            }
+            acc += len;
+            lastText = node;
+        }
+        if (lastText) {
+            return { node: lastText, offset: lastText.nodeValue.length };
+        }
+        return { node: rootEl, offset: 0 };
+    }
+
     let acc = 0;
     let lastText = null;
-    let node;
-    while ((node = walker.nextNode())) {
-        const len = node.nodeValue.length;
-        if (acc + len >= targetOffset) {
-            return { node, offset: Math.max(0, targetOffset - acc) };
+    let result = null;
+    const walk = (node) => {
+        if (result) return;
+        if (node.nodeType === Node.TEXT_NODE) {
+            const val = node.nodeValue || '';
+            const realLen = countRealChars(val);
+            if (realLen === 0) {
+                if (acc === targetOffset) {
+                    const afterRaw = Boolean(node.previousSibling?.dataset?.rawMd != null);
+                    result = { node, offset: afterRaw ? val.length : 0 };
+                    return;
+                }
+                lastText = node;
+                return;
+            }
+            if (acc + realLen >= targetOffset) {
+                const need = Math.max(0, targetOffset - acc);
+                let seen = 0;
+                let domIdx = 0;
+                while (domIdx < val.length && seen < need) {
+                    if (val.charCodeAt(domIdx) !== 0x200B) seen++;
+                    domIdx++;
+                }
+                result = { node, offset: domIdx };
+                return;
+            }
+            acc += realLen;
+            lastText = node;
+            return;
         }
-        acc += len;
-        lastText = node;
-    }
+        if (node.nodeType === Node.ELEMENT_NODE) {
+            if (node.dataset && node.dataset.rawMd != null) {
+                const rawLen = node.dataset.rawMd.length;
+                if (acc >= targetOffset) {
+                    if (lastText) {
+                        result = { node: lastText, offset: lastText.nodeValue.length };
+                    } else if (node.parentNode) {
+                        const idx = Array.prototype.indexOf.call(node.parentNode.childNodes, node);
+                        result = { node: node.parentNode, offset: Math.max(0, idx) };
+                    }
+                    return;
+                }
+                acc += rawLen;
+                return;
+            }
+            for (let c = node.firstChild; c && !result; c = c.nextSibling) {
+                walk(c);
+            }
+        }
+    };
+    walk(rootEl);
+    if (result) return result;
     if (lastText) {
         return { node: lastText, offset: lastText.nodeValue.length };
     }
@@ -802,7 +1070,27 @@ function extractLineText(lineTextEl) {
     if (lineTextEl.childNodes.length === 1 && lineTextEl.firstChild.nodeName === 'BR') {
         return '';
     }
-    return (lineTextEl.textContent || '').replace(/\u200B/g, '');
+    if (!lineTextEl.querySelector?.('[data-raw-md]')) {
+        return (lineTextEl.textContent || '').replace(/\u200B/g, '');
+    }
+    let out = '';
+    const walk = (node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+            out += (node.nodeValue || '').replace(/\u200B/g, '');
+            return;
+        }
+        if (node.nodeType === Node.ELEMENT_NODE) {
+            if (node.dataset && node.dataset.rawMd != null) {
+                out += node.dataset.rawMd;
+                return;
+            }
+            for (let c = node.firstChild; c; c = c.nextSibling) {
+                walk(c);
+            }
+        }
+    };
+    walk(lineTextEl);
+    return out;
 }
 
 function caretRangeFromPoint(x, y) {
@@ -916,14 +1204,14 @@ export function createLiveEditor({
 
     /* ---------- DOM Builders ---------- */
 
-    function createRegularLineEl(lineIndex, meta, isActive, ctx) {
+    function createRegularLineEl(lineIndex, meta, isActive, ctx, activeColRange = null) {
         const el = document.createElement('div');
         el.dataset.line = String(lineIndex);
-        updateRegularLineEl(el, lineIndex, meta, isActive, ctx);
+        updateRegularLineEl(el, lineIndex, meta, isActive, ctx, activeColRange);
         return el;
     }
 
-    function updateRegularLineEl(el, lineIndex, meta, isActive, ctx) {
+    function updateRegularLineEl(el, lineIndex, meta, isActive, ctx, activeColRange = null) {
         const rawLine = lines[lineIndex] ?? '';
         el.className = getLineClasses(meta, isActive);
         el.dataset.line = String(lineIndex);
@@ -939,6 +1227,7 @@ export function createLiveEditor({
             const tokens = tokenizeInline(meta.prefixLen > 0 ? rawLine.slice(meta.prefixLen) : rawLine, meta.prefixLen);
             const imgs = collectLineImages(tokens);
             const imgSig = imgs.map(im => `${im.url}|${im.alt}`).join('\n');
+            const expandedSig = computeExpandedLinkSig(tokens, activeColRange);
 
             let textEl = el.querySelector(':scope > .lp-line-text');
             let widgetsEl = el.querySelector(':scope > .lp-line-widgets');
@@ -950,7 +1239,9 @@ export function createLiveEditor({
                 el.appendChild(textEl);
                 widgetsEl = null;
             }
-            textEl.innerHTML = renderActiveLineInnerHtml(rawLine, meta, ctx);
+            textEl.innerHTML = renderActiveLineInnerHtml(rawLine, meta, ctx, activeColRange);
+            ensureCollapsedLinkCaretAnchors(textEl);
+            el.dataset.expandedLinks = expandedSig;
 
             if (imgs.length > 0) {
                 if (!widgetsEl || widgetsEl.dataset.imgSig !== imgSig) {
@@ -968,6 +1259,7 @@ export function createLiveEditor({
                 widgetsEl.remove();
             }
         } else {
+            delete el.dataset.expandedLinks;
             el.innerHTML = renderInactiveLineHtml(rawLine, meta, lineIndex, ctx);
             if (el.querySelector('img[data-ob-img]')) {
                 hydrateImages(el);
@@ -1041,7 +1333,7 @@ export function createLiveEditor({
         return el;
     }
 
-    function renderAll() {
+    function renderAll(activeColRange = null) {
         analysis = analyzeLines(lines);
         const ctx = getCtx();
         const frag = document.createDocumentFragment();
@@ -1067,7 +1359,7 @@ export function createLiveEditor({
                 }
             } else {
                 const isActive = isLineInActiveRange(block.lineIndex);
-                frag.appendChild(createRegularLineEl(block.lineIndex, block.meta, isActive, ctx));
+                frag.appendChild(createRegularLineEl(block.lineIndex, block.meta, isActive, ctx, isActive ? activeColRange : null));
             }
         }
 
@@ -1083,7 +1375,43 @@ export function createLiveEditor({
         return container.querySelector(`.lp-line[data-line="${lineIndex}"]`);
     }
 
-    function switchActiveRange(nextRange) {
+    function getCollapsedLinkBounds(lineIndex) {
+        const lineEl = getLineEl(lineIndex);
+        if (!lineEl || !lineEl.classList.contains('is-active')) return [];
+        const out = [];
+        lineEl.querySelectorAll('[data-raw-md]').forEach((el) => {
+            const start = Number(el.dataset.mdStart);
+            const end = Number(el.dataset.mdEnd);
+            if (Number.isInteger(start) && Number.isInteger(end) && end > start) {
+                out.push({ start, end });
+            }
+        });
+        return out;
+    }
+
+    function syncActiveLineLinkExpansion(lineIndex, colStart, colEnd = colStart) {
+        const info = analysis.lineInfo[lineIndex];
+        if (!info || info.blockType !== 'line' || !info.meta) return false;
+        const lineEl = getLineEl(lineIndex);
+        if (!lineEl || !lineEl.classList.contains('is-active')) return false;
+
+        const rawLine = lines[lineIndex] ?? '';
+        const tokens = tokenizeInline(
+            info.meta.prefixLen > 0 ? rawLine.slice(info.meta.prefixLen) : rawLine,
+            info.meta.prefixLen
+        );
+        const colRange = { start: Math.min(colStart, colEnd), end: Math.max(colStart, colEnd) };
+        const nextSig = computeExpandedLinkSig(tokens, colRange);
+        const prevSig = lineEl.dataset.expandedLinks || '';
+        if (nextSig === prevSig) return false;
+
+        suppressSelChange = true;
+        updateRegularLineEl(lineEl, lineIndex, info.meta, true, getCtx(), colRange);
+        suppressSelChange = false;
+        return true;
+    }
+
+    function switchActiveRange(nextRange, activeColRange = null) {
         const prev = activeRange;
         if (prev && nextRange && prev.startLine === nextRange.startLine && prev.endLine === nextRange.endLine) {
             return false;
@@ -1103,7 +1431,7 @@ export function createLiveEditor({
         activeRange = nextRange;
 
         if (prevInvolvesWidget || nextInvolvesWidget) {
-            renderAll();
+            renderAll(activeColRange);
             return true;
         }
 
@@ -1124,7 +1452,7 @@ export function createLiveEditor({
                 const el = getLineEl(k);
                 const info = analysis.lineInfo[k];
                 if (el && info?.meta) {
-                    updateRegularLineEl(el, k, info.meta, true, ctx);
+                    updateRegularLineEl(el, k, info.meta, true, ctx, activeColRange);
                 }
             }
         }
@@ -1239,7 +1567,10 @@ export function createLiveEditor({
         const clampedLine = Math.max(0, Math.min(lines.length - 1, lineIndex));
         const clampedCol = Math.max(0, Math.min(lines[clampedLine].length, col));
         const nextRange = computeActiveRangeForLine(clampedLine);
-        switchActiveRange(nextRange);
+        const colRange = { start: clampedCol, end: clampedCol };
+        if (!switchActiveRange(nextRange, colRange)) {
+            syncActiveLineLinkExpansion(clampedLine, clampedCol, clampedCol);
+        }
 
         const lineEl = getLineEl(clampedLine);
         const textEl = lineEl?.querySelector(':scope > .lp-line-text');
@@ -1279,7 +1610,10 @@ export function createLiveEditor({
         // Non-collapsed selection within same line
         if (sLC.line === eLC.line) {
             const nextRange = computeActiveRangeForLine(sLC.line);
-            switchActiveRange(nextRange);
+            const colRange = { start: sLC.col, end: eLC.col };
+            if (!switchActiveRange(nextRange, colRange)) {
+                syncActiveLineLinkExpansion(sLC.line, sLC.col, eLC.col);
+            }
             const textEl = getLineEl(sLC.line)?.querySelector(':scope > .lp-line-text');
             if (textEl) {
                 const ptA = findDomPointForOffset(textEl, sLC.col);
@@ -1520,7 +1854,7 @@ export function createLiveEditor({
                 setDomCaret(curLine, caretCol);
             } else if (info?.meta) {
                 suppressSelChange = true;
-                updateRegularLineEl(lineEl, curLine, info.meta, true, getCtx());
+                updateRegularLineEl(lineEl, curLine, info.meta, true, getCtx(), { start: caretCol, end: caretCol });
                 suppressSelChange = false;
                 setDomCaret(curLine, caretCol);
             }
@@ -1816,6 +2150,19 @@ export function createLiveEditor({
                 }
                 return;
             }
+            if (sel.collapsed && sel.startLC.col > 0 && !(isMac && e.metaKey)) {
+                const touching = getCollapsedLinkBounds(sel.startLC.line).find(b => b.end === sel.startLC.col);
+                if (touching) {
+                    e.preventDefault();
+                    if (isWordMod) {
+                        const linkStartOff = lineColToOffset(lines, sel.startLC.line, touching.start);
+                        replaceRange(linkStartOff, sel.start, '');
+                    } else {
+                        replaceRange(sel.start - 1, sel.start, '');
+                    }
+                    return;
+                }
+            }
             if (isWordMod && sel.collapsed && sel.startLC.col > 0) {
                 const before = (lines[sel.startLC.line] || '').slice(0, sel.startLC.col);
                 if (!hasWordChar(before)) {
@@ -1850,6 +2197,19 @@ export function createLiveEditor({
                 }
                 return;
             }
+            if (sel.collapsed && sel.startLC.col < lineLen) {
+                const touching = getCollapsedLinkBounds(sel.startLC.line).find(b => b.start === sel.startLC.col);
+                if (touching) {
+                    e.preventDefault();
+                    if (isWordMod) {
+                        const linkEndOff = lineColToOffset(lines, sel.startLC.line, touching.end);
+                        replaceRange(sel.start, linkEndOff, '');
+                    } else {
+                        replaceRange(sel.start, sel.start + 1, '');
+                    }
+                    return;
+                }
+            }
             if (isWordMod && sel.collapsed && sel.startLC.col < lineLen) {
                 const after = (lines[sel.startLC.line] || '').slice(sel.startLC.col);
                 if (!hasWordChar(after)) {
@@ -1882,6 +2242,13 @@ export function createLiveEditor({
                     }
                     return;
                 }
+                const touching = getCollapsedLinkBounds(line).find(b => b.end === col);
+                if (touching) {
+                    e.preventDefault();
+                    setDomCaret(line, touching.start);
+                    scrollCaretIntoView();
+                    return;
+                }
                 const before = (lines[line] || '').slice(0, col);
                 if (!hasWordChar(before)) {
                     e.preventDefault();
@@ -1912,6 +2279,13 @@ export function createLiveEditor({
                     }
                     return;
                 }
+                const touching = getCollapsedLinkBounds(line).find(b => b.start === col);
+                if (touching) {
+                    e.preventDefault();
+                    setDomCaret(line, touching.end);
+                    scrollCaretIntoView();
+                    return;
+                }
                 const after = lineText.slice(col);
                 if (!hasWordChar(after)) {
                     e.preventDefault();
@@ -1922,34 +2296,56 @@ export function createLiveEditor({
             }
         }
 
-        // ArrowLeft across line boundary
+        // ArrowLeft across line boundary or into a collapsed inline link
         if (e.key === 'ArrowLeft' && !e.shiftKey && !mod && !e.altKey) {
             preferredCaretX = null;
             const sel = readDomSelection();
-            if (sel && sel.collapsed && sel.startLC.col === 0) {
-                if (sel.startLC.line > 0) {
-                    e.preventDefault();
-                    const prevLine = sel.startLC.line - 1;
-                    setDomCaret(prevLine, lines[prevLine].length);
-                    scrollCaretIntoView();
-                    return;
-                }
-                if (onExitTop({ trigger: 'ArrowLeft' }) === true) {
-                    e.preventDefault();
-                    return;
+            if (sel && sel.collapsed) {
+                const { line, col } = sel.startLC;
+                if (col === 0) {
+                    if (line > 0) {
+                        e.preventDefault();
+                        const prevLine = line - 1;
+                        setDomCaret(prevLine, lines[prevLine].length);
+                        scrollCaretIntoView();
+                        return;
+                    }
+                    if (onExitTop({ trigger: 'ArrowLeft' }) === true) {
+                        e.preventDefault();
+                        return;
+                    }
+                } else {
+                    const touching = getCollapsedLinkBounds(line).find(b => b.end === col);
+                    if (touching) {
+                        e.preventDefault();
+                        setDomCaret(line, Math.max(touching.start + 1, touching.end - 1));
+                        scrollCaretIntoView();
+                        return;
+                    }
                 }
             }
         }
 
-        // ArrowRight across line boundary
+        // ArrowRight across line boundary or into a collapsed inline link
         if (e.key === 'ArrowRight' && !e.shiftKey && !mod && !e.altKey) {
             preferredCaretX = null;
             const sel = readDomSelection();
-            if (sel && sel.collapsed && sel.startLC.col >= (lines[sel.startLC.line]?.length || 0) && sel.startLC.line < lines.length - 1) {
-                e.preventDefault();
-                setDomCaret(sel.startLC.line + 1, 0);
-                scrollCaretIntoView();
-                return;
+            if (sel && sel.collapsed) {
+                const { line, col } = sel.startLC;
+                const lineLen = lines[line]?.length || 0;
+                if (col >= lineLen && line < lines.length - 1) {
+                    e.preventDefault();
+                    setDomCaret(line + 1, 0);
+                    scrollCaretIntoView();
+                    return;
+                }
+                const touching = getCollapsedLinkBounds(line).find(b => b.start === col);
+                if (touching) {
+                    e.preventDefault();
+                    setDomCaret(line, Math.min(touching.end - 1, touching.start + 1));
+                    scrollCaretIntoView();
+                    return;
+                }
             }
         }
 
@@ -2020,11 +2416,114 @@ export function createLiveEditor({
         }
     });
 
+    // Floating Hover Preview Tooltip for Collapsed External Links
+    let linkTooltipEl = null;
+    let hoveredLinkEl = null;
+
+    function formatLinkPreviewUrl(rawUrl) {
+        const clean = String(rawUrl || '')
+            .replace(/^https?:\/\//i, '')
+            .replace(/^mailto:/i, '')
+            .replace(/\/+$/, '');
+        if (clean.length <= 46) return clean;
+        return `${clean.slice(0, 32)}…${clean.slice(-11)}`;
+    }
+
+    function ensureLinkTooltipEl() {
+        if (linkTooltipEl && document.body.contains(linkTooltipEl)) return linkTooltipEl;
+        linkTooltipEl = document.createElement('div');
+        linkTooltipEl.className = 'lp-link-tooltip';
+        linkTooltipEl.setAttribute('role', 'tooltip');
+        linkTooltipEl.hidden = true;
+        document.body.appendChild(linkTooltipEl);
+        return linkTooltipEl;
+    }
+
+    function hideLinkTooltip() {
+        hoveredLinkEl = null;
+        if (linkTooltipEl) {
+            linkTooltipEl.hidden = true;
+            linkTooltipEl.classList.remove('is-visible');
+        }
+    }
+
+    function showLinkTooltip(linkEl, clientY) {
+        if (!linkEl) return;
+        const href = linkEl.getAttribute('href') || linkEl.dataset.linkUrl || '';
+        const safe = safeExternalUrl(href);
+        if (!safe) return;
+
+        const tip = ensureLinkTooltipEl();
+        const displayUrl = formatLinkPreviewUrl(safe);
+        tip.innerHTML = `<span class="lp-link-tip-icon" aria-hidden="true">↗</span><span class="lp-link-tip-url">${escapeHtml(displayUrl)}</span><span class="lp-link-tip-action">点击打开</span>`;
+        tip.hidden = false;
+
+        // Pick the exact line fragment rect closest to the pointer (handles wrapped multi-line links cleanly)
+        const rects = Array.from(linkEl.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+        let anchorRect = linkEl.getBoundingClientRect();
+        if (rects.length > 0 && typeof clientY === 'number') {
+            anchorRect = rects.reduce((best, r) => {
+                const dBest = Math.abs((best.top + best.bottom) / 2 - clientY);
+                const dCur = Math.abs((r.top + r.bottom) / 2 - clientY);
+                return dCur < dBest ? r : best;
+            }, rects[0]);
+        }
+
+        const tipRect = tip.getBoundingClientRect();
+        const pad = 10;
+        const gap = 7;
+        let left = anchorRect.left;
+        if (left + tipRect.width > window.innerWidth - pad) {
+            left = Math.max(pad, window.innerWidth - pad - tipRect.width);
+        }
+        left = Math.max(pad, left);
+
+        let top = anchorRect.bottom + gap;
+        if (top + tipRect.height > window.innerHeight - pad) {
+            top = Math.max(pad, anchorRect.top - tipRect.height - gap);
+        }
+
+        tip.style.left = `${Math.round(left)}px`;
+        tip.style.top = `${Math.round(top)}px`;
+        tip.classList.add('is-visible');
+        hoveredLinkEl = linkEl;
+    }
+
+    container.addEventListener('pointerover', (e) => {
+        if (e.pointerType === 'touch') return;
+        const ext = e.target?.closest?.('.md-ext-link');
+        if (ext && container.contains(ext)) {
+            if (hoveredLinkEl !== ext) {
+                showLinkTooltip(ext, e.clientY);
+            }
+        }
+    });
+
+    container.addEventListener('pointerout', (e) => {
+        if (!hoveredLinkEl) return;
+        const nextExt = e.relatedTarget?.closest?.('.md-ext-link');
+        if (nextExt !== hoveredLinkEl) {
+            hideLinkTooltip();
+        }
+    });
+
+    container.addEventListener('keydown', () => {
+        if (hoveredLinkEl) hideLinkTooltip();
+    }, true);
+
+    const scrollHost = container.closest('.editor-wrap') || container.closest('.editor-pane');
+    if (scrollHost) {
+        scrollHost.addEventListener('scroll', hideLinkTooltip, { passive: true });
+    }
+
     // Pointer & Click Interactions
     let skipPointerUpActivate = false;
+    let pointerDownPos = null;
     container.addEventListener('pointerdown', (e) => {
         isPointerDown = true;
         preferredCaretX = null;
+        pointerDownPos = { x: e.clientX, y: e.clientY };
+        hideLinkTooltip();
 
         // Interactive elements inside rendered lines should NOT trigger line edit before `click` fires
         skipPointerUpActivate = Boolean(
@@ -2035,7 +2534,7 @@ export function createLiveEditor({
 
     container.addEventListener('mousedown', (e) => {
         // Prevent contenteditable from moving caret / triggering selectionchange before `click`
-        // when clicking interactive links or tags on inactive lines (especially on touch devices).
+        // when clicking interactive links or tags (on inactive lines or collapsed inline links).
         if (!e.altKey && e.target.closest('.wikilink, .md-ext-link, .md-tag')) {
             e.preventDefault();
         }
@@ -2055,7 +2554,12 @@ export function createLiveEditor({
             lastSelection = { start: sel.start, end: sel.end };
             if (sel.collapsed) {
                 const nextRange = computeActiveRangeForLine(sel.startLC.line);
-                if (switchActiveRange(nextRange)) {
+                const colRange = { start: sel.startLC.col, end: sel.startLC.col };
+                if (switchActiveRange(nextRange, colRange)) {
+                    setDomCaret(sel.startLC.line, sel.startLC.col);
+                    return;
+                }
+                if (syncActiveLineLinkExpansion(sel.startLC.line, sel.startLC.col, sel.startLC.col)) {
                     setDomCaret(sel.startLC.line, sel.startLC.col);
                     return;
                 }
@@ -2120,7 +2624,7 @@ export function createLiveEditor({
             return;
         }
 
-        // 5. External link click (normal click opens; Alt+Click edits line)
+        // 5. External link click (normal click opens in browser; Alt+Click expands & edits)
         const ext = e.target.closest('.md-ext-link');
         if (ext) {
             if (e.altKey) {
@@ -2128,29 +2632,36 @@ export function createLiveEditor({
                 const lineEl = ext.closest('.lp-line');
                 if (lineEl) {
                     const lineIdx = Number(lineEl.dataset.line);
-                    const col = Number(ext.dataset.mdStart) || 0;
+                    const mdStart = Number(ext.dataset.mdStart) || 0;
+                    const contentStart = ext.dataset.mdContentStart != null
+                        ? Number(ext.dataset.mdContentStart)
+                        : mdStart + 1;
                     container.focus();
-                    setDomCaret(lineIdx, col);
+                    setDomCaret(lineIdx, contentStart);
                 }
                 return;
             }
-            const sel = window.getSelection();
-            if (sel && !sel.isCollapsed && sel.toString().length > 0) {
+            // Ignore only if user actually dragged across text during this pointer gesture
+            if (pointerDownPos && Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 6) {
                 return;
             }
             e.preventDefault();
-            const safeHref = safeExternalUrl(ext.getAttribute('href') || '');
+            e.stopPropagation();
+            hideLinkTooltip();
+            const safeHref = safeExternalUrl(ext.getAttribute('href') || ext.dataset.linkUrl || '');
             if (safeHref) {
+                ext.classList.add('is-opening');
+                setTimeout(() => ext.classList.remove('is-opening'), 260);
                 window.open(safeHref, '_blank', 'noopener,noreferrer');
             }
             return;
         }
 
-        // 5b. Cmd/Ctrl+Click on active-line autolink opens URL directly
-        const activeAuto = (e.metaKey || e.ctrlKey) ? e.target.closest('.lp-autolink[data-href]') : null;
-        if (activeAuto) {
+        // 5b. Cmd/Ctrl+Click on an expanded link opens URL directly (plain click edits normally)
+        const activeLink = (e.metaKey || e.ctrlKey) ? e.target.closest('[data-href]') : null;
+        if (activeLink) {
             e.preventDefault();
-            const safeHref = safeExternalUrl(activeAuto.dataset.href || '');
+            const safeHref = safeExternalUrl(activeLink.dataset.href || '');
             if (safeHref) {
                 window.open(safeHref, '_blank', 'noopener,noreferrer');
             }
@@ -2268,7 +2779,12 @@ export function createLiveEditor({
         lastSelection = { start: sel.start, end: sel.end };
         if (sel.collapsed) {
             const nextRange = computeActiveRangeForLine(sel.startLC.line);
-            if (switchActiveRange(nextRange)) {
+            const colRange = { start: sel.startLC.col, end: sel.startLC.col };
+            if (switchActiveRange(nextRange, colRange)) {
+                setDomCaret(sel.startLC.line, sel.startLC.col);
+                return;
+            }
+            if (syncActiveLineLinkExpansion(sel.startLC.line, sel.startLC.col, sel.startLC.col)) {
                 setDomCaret(sel.startLC.line, sel.startLC.col);
                 return;
             }
@@ -2277,6 +2793,7 @@ export function createLiveEditor({
     });
 
     container.addEventListener('blur', () => {
+        hideLinkTooltip();
         // Delay slightly so clicks on mobile format bar / wikilink menu still know active selection
         setTimeout(() => {
             if (document.activeElement === container) return;
