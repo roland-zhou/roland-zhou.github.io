@@ -1566,11 +1566,21 @@ svg use { pointer-events: none; }
     list-style: none;
 }
 
+.editor-subtask-list:empty {
+    display: none;
+}
+
 .editor-subtask {
     display: flex;
     align-items: flex-start;
     gap: 4px;
+    padding: 2px 0;
     border-bottom: 1px solid var(--line);
+    transition: border-color .14s;
+}
+
+.editor-subtask:has(textarea:focus) {
+    border-bottom-color: var(--accent);
 }
 
 .editor-subtask-toggle {
@@ -1596,6 +1606,7 @@ svg use { pointer-events: none; }
     min-height: 40px;
     padding: 8px 3px;
     border: 0;
+    outline: 0;
     border-radius: 4px;
     resize: none;
     overflow: hidden;
@@ -1617,15 +1628,11 @@ svg use { pointer-events: none; }
     color: var(--ink-2);
 }
 
-.editor-subtask-remove:hover {
-    background: var(--danger-soft);
-    color: var(--danger);
-}
-
 .editor-subtask-add {
     display: inline-flex;
     align-items: center;
     gap: 7px;
+    margin-top: 6px;
     min-height: 40px;
     padding: 0 8px;
     border-radius: 6px;
@@ -1633,7 +1640,23 @@ svg use { pointer-events: none; }
     font-size: 14px;
 }
 
-.editor-subtask-add:hover {
+@media (hover: hover) and (pointer: fine) {
+    .editor-subtask-remove:hover {
+        background: var(--danger-soft);
+        color: var(--danger);
+    }
+
+    .editor-subtask-add:hover {
+        background: var(--accent-soft);
+    }
+}
+
+.editor-subtask-remove:active {
+    background: var(--danger-soft);
+    color: var(--danger);
+}
+
+.editor-subtask-add:active {
     background: var(--accent-soft);
 }
 
@@ -1665,6 +1688,7 @@ svg use { pointer-events: none; }
 }
 
 .editor-title:focus-visible,
+.editor-subtask textarea:focus-visible,
 .editor-note:focus-visible {
     outline: none;
 }
