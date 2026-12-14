@@ -24,9 +24,9 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=5">
+    <link rel="stylesheet" href="./style.css?v=6">
     <link rel="stylesheet" href="../shared/cloud-sync.css?v=2">
-    <script type="module" src="./app.js?v=13"></script>
+    <script type="module" src="./app.js?v=14"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
@@ -290,7 +290,7 @@
         </button>
     </div>
 
-    <!-- Task Edit Sheet (spacious document-like Title + auto-expanding Note) -->
+    <!-- Task Edit Sheet -->
     <div class="sheet-backdrop" id="edit-sheet" hidden>
         <div class="sheet sheet-editor" role="dialog" aria-modal="true" aria-label="编辑待办">
             <div class="sheet-handle" aria-hidden="true"></div>
@@ -308,6 +308,27 @@
             <div class="sheet-body editor-body">
                 <textarea class="editor-title" id="edit-text" rows="1" maxlength="300" placeholder="待办内容…（末尾加 tmr / 11.25 / 23:32 设时间）"></textarea>
                 <div class="editor-divider" aria-hidden="true"></div>
+                <section class="editor-subtasks" aria-labelledby="edit-subtasks-title">
+                    <div class="editor-subtasks-header">
+                        <h2 id="edit-subtasks-title">子任务</h2>
+                        <span class="subtask-progress" id="edit-subtask-progress" aria-live="polite"></span>
+                    </div>
+                    <ul class="editor-subtask-list" id="edit-subtask-list"></ul>
+                    <button class="editor-subtask-add" id="edit-subtask-add" type="button">
+                        <svg aria-hidden="true"><use href="#i-plus"/></svg>添加子任务
+                    </button>
+                    <template id="edit-subtask-row">
+                        <li class="editor-subtask">
+                            <label class="editor-subtask-toggle">
+                                <input type="checkbox" aria-label="完成子任务">
+                            </label>
+                            <textarea rows="1" maxlength="300" placeholder="输入子任务" aria-label="子任务名称"></textarea>
+                            <button class="icon-btn editor-subtask-remove" type="button" aria-label="删除子任务" title="删除子任务">
+                                <svg aria-hidden="true"><use href="#i-trash"/></svg>
+                            </button>
+                        </li>
+                    </template>
+                </section>
                 <textarea class="editor-note" id="edit-note" rows="4" maxlength="5000" placeholder="备注…"></textarea>
             </div>
             <footer class="sheet-footer">

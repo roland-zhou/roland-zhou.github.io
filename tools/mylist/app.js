@@ -11,7 +11,7 @@ import {
     dueDayLabel,
     dueStatus,
     isFutureDue,
-} from './model.js?v=7';
+} from './model.js?v=8';
 import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js?v=4';
 import {
     AI_SETTINGS_KEY,
@@ -73,6 +73,10 @@ const editDateDest = $('#edit-date-dest');
 const editZoneSwitch = $('#edit-zone-switch');
 const editDeleteBtn = $('#edit-delete');
 const editSaveBtn = $('#edit-save');
+const editSubtaskList = $('#edit-subtask-list');
+const editSubtaskProgress = $('#edit-subtask-progress');
+const editSubtaskAdd = $('#edit-subtask-add');
+const editSubtaskRow = $('#edit-subtask-row');
 
 // Done sheet
 const doneSheet = $('#done-sheet');
@@ -468,6 +472,18 @@ function createTaskElement(item, now) {
             openEditSheet(item.id, { focusNote: true });
         });
         meta.appendChild(noteBtn);
+    }
+
+    if (item.subtasks?.length) {
+        const total = item.subtasks.length;
+        const done = item.subtasks.filter(subtask => subtask.done).length;
+        const progress = document.createElement('span');
+        progress.className = 'subtask-progress task-subtask-progress';
+        progress.textContent = `${done}/${total}`;
+        progress.title = `子任务已完成 ${done}/${total}`;
+        progress.setAttribute('role', 'img');
+        progress.setAttribute('aria-label', progress.title);
+        meta.appendChild(progress);
     }
 
     // MyMind-style Due Badge (shown on both Scheduled future items and Now today/overdue items)
@@ -1360,6 +1376,69 @@ function autoResizeTextarea(el) {
     el.style.height = `${el.scrollHeight}px`;
 }
 
+function readEditSubtasks() {
+    return Array.from(editSubtaskList.children, row => ({
+        text: row.querySelector('textarea').value.trim(),
+        done: row.querySelector('input').checked,
+    })).filter(subtask => subtask.text);
+}
+
+function updateEditSubtaskProgress() {
+    const subtasks = readEditSubtasks();
+    const done = subtasks.filter(subtask => subtask.done).length;
+    const text = subtasks.length ? `${done}/${subtasks.length} 已完成` : '';
+    if (editSubtaskProgress.textContent !== text) editSubtaskProgress.textContent = text;
+}
+
+function appendEditSubtask({ text = '', done = false } = {}) {
+    const row = editSubtaskRow.content.firstElementChild.cloneNode(true);
+    const checkbox = row.querySelector('input');
+    const field = row.querySelector('textarea');
+    const remove = row.querySelector('button');
+    field.value = text;
+    checkbox.checked = done;
+
+    function updateRowLabels() {
+        const name = field.value.trim();
+        checkbox.setAttribute('aria-label', name ? `完成子任务：${name}` : '完成子任务');
+        remove.setAttribute('aria-label', name ? `删除子任务：${name}` : '删除子任务');
+    }
+
+    field.addEventListener('input', () => {
+        autoResizeTextarea(field);
+        updateRowLabels();
+        updateEditSubtaskProgress();
+    });
+    field.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.isComposing) return;
+        e.preventDefault();
+        if (e.metaKey || e.ctrlKey) {
+            commitEdit();
+        } else if (row.nextElementSibling) {
+            row.nextElementSibling.querySelector('textarea').focus();
+        } else if (field.value.trim()) {
+            appendEditSubtask().focus();
+        }
+    });
+    checkbox.addEventListener('change', updateEditSubtaskProgress);
+    remove.addEventListener('click', () => {
+        const neighbor = row.nextElementSibling ?? row.previousElementSibling;
+        row.remove();
+        updateEditSubtaskProgress();
+        (neighbor?.querySelector('textarea') ?? editSubtaskAdd).focus();
+    });
+
+    updateRowLabels();
+    editSubtaskList.appendChild(row);
+    autoResizeTextarea(field);
+    return field;
+}
+
+editSubtaskAdd.addEventListener('click', () => {
+    const last = editSubtaskList.lastElementChild?.querySelector('textarea');
+    (last && !last.value.trim() ? last : appendEditSubtask()).focus();
+});
+
 function syncEditSheetUI() {
     const expanded = expandQuickDue(editText.value);
     const item = store.getById(editingId);
@@ -1398,6 +1477,9 @@ function openEditSheet(id, { focusNote = false } = {}) {
     editDraftZone = item.zone === 'someday' ? 'someday' : 'now';
     closeMoreMenu();
     editSheet.hidden = false;
+    editSubtaskList.replaceChildren();
+    for (const subtask of item.subtasks ?? []) appendEditSubtask(subtask);
+    updateEditSubtaskProgress();
     syncEditSheetUI();
     requestAnimationFrame(() => {
         autoResizeTextarea(editText);
@@ -1434,6 +1516,7 @@ function commitEdit() {
         text: raw,
         note: editNote.value,
         zone: editDraftZone,
+        subtasks: readEditSubtasks(),
     });
     closeEditSheet();
 }

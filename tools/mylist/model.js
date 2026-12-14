@@ -272,7 +272,18 @@ function advanceRepeat(item, due, now) {
 }
 
 function cloneItems(items) {
-    return items.map(item => ({ ...item }));
+    return items.map(item => ({
+        ...item,
+        ...(item.subtasks && { subtasks: item.subtasks.map(subtask => ({ ...subtask })) }),
+    }));
+}
+
+function normalizeSubtasks(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.flatMap((subtask) => {
+        const text = typeof subtask?.text === 'string' ? subtask.text.replace(/[\r\n]+/g, ' ').trim() : '';
+        return text ? [{ text, done: Boolean(subtask.done) }] : [];
+    });
 }
 
 function cleanDeleted(raw, nowTs = Date.now()) {
@@ -302,6 +313,7 @@ function normalizeItem(raw, now = new Date()) {
         zone = raw.zone === 'someday' ? 'someday' : 'now';
     }
     const ts = now.getTime();
+    const subtasks = normalizeSubtasks(raw.subtasks);
     return {
         id: typeof raw.id === 'string' && raw.id ? raw.id : uid(),
         text,
@@ -312,6 +324,7 @@ function normalizeItem(raw, now = new Date()) {
         createdAt: Number(raw.createdAt) || ts,
         updatedAt: Number(raw.updatedAt) || ts,
         order: Number.isFinite(raw.order) ? raw.order : 0,
+        ...(subtasks.length && { subtasks }),
         ...(due?.year !== undefined && { repeatYear: due.year }),
         ...(due?.repeat === 'rm' && Number.isInteger(raw.repeatDay) &&
             raw.repeatDay >= due.day && raw.repeatDay <= 31 && { repeatDay: raw.repeatDay }),
@@ -411,13 +424,16 @@ export class MyListStore {
         const snap = this.undoStack.pop();
         const prevDeleted = this.deleted;
         const nowTs = Date.now();
+        const currentById = new Map(this.items.map(item => [item.id, item]));
         // Bump updatedAt on resurrected items so cloud sync won't re-delete them with an older tombstone.
         for (const item of snap.items) {
             if (prevDeleted[item.id] && prevDeleted[item.id] >= (item.updatedAt || 0)) {
                 item.updatedAt = nowTs;
             }
-            if (item.id === snap.repeatId) {
-                const current = this.getById(item.id);
+            const current = currentById.get(item.id);
+            const subtasksChanged = current &&
+                JSON.stringify(item.subtasks) !== JSON.stringify(current.subtasks);
+            if (item.id === snap.repeatId || subtasksChanged) {
                 item.updatedAt = Math.max(nowTs, (current?.updatedAt ?? item.updatedAt) + 1);
             }
         }
@@ -620,6 +636,11 @@ export class MyListStore {
         if (typeof patch.note === 'string') {
             item.note = patch.note.trim() ? patch.note.replace(/\s+$/, '') : '';
         }
+        if (Array.isArray(patch.subtasks)) {
+            const subtasks = normalizeSubtasks(patch.subtasks);
+            if (subtasks.length) item.subtasks = subtasks;
+            else delete item.subtasks;
+        }
 
         const due = parseTaskDue(item);
         if (isFutureDue(due, now)) {
@@ -643,7 +664,7 @@ export class MyListStore {
             }
         }
 
-        item.updatedAt = now.getTime();
+        item.updatedAt = Math.max(now.getTime(), item.updatedAt + 1);
         this._normalizeOrders('now');
         this._normalizeOrders('someday');
         this.emit({ type: 'update', id, zone: item.zone, prevZone });
@@ -657,6 +678,9 @@ export class MyListStore {
         if (!item.done && due?.repeat) {
             this._pushUndo('推进循环任务', id);
             advanceRepeat(item, due, now);
+            if (item.subtasks) {
+                item.subtasks = item.subtasks.map(subtask => ({ ...subtask, done: false }));
+            }
             item.updatedAt = Math.max(now.getTime(), item.updatedAt + 1);
             this._normalizeOrders('now');
             this.emit({ type: 'repeat', id, zone: item.zone });
@@ -807,6 +831,9 @@ export class MyListStore {
                 for (const nl of t.note.split('\n')) {
                     lines.push(`  > ${nl}`);
                 }
+            }
+            for (const subtask of t.subtasks ?? []) {
+                lines.push(`    - [${subtask.done ? 'x' : ' '}] ${subtask.text}`);
             }
         };
 
