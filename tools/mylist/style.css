@@ -1583,6 +1583,32 @@ svg use { pointer-events: none; }
     border-bottom-color: var(--accent);
 }
 
+.subtask-grip {
+    flex-basis: 32px;
+    height: 40px;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    color: var(--muted);
+    opacity: 1;
+    user-select: none;
+    -webkit-touch-callout: none;
+}
+
+.editor-subtask.is-sorting {
+    position: relative;
+    z-index: 1;
+    background: var(--panel-solid);
+    box-shadow: var(--drag-shadow);
+    border-radius: 8px;
+}
+
+.editor-body:has(.is-sorting) {
+    overflow-anchor: none;
+    cursor: grabbing;
+    user-select: none;
+}
+
 .editor-subtask-toggle {
     display: grid;
     place-items: center;

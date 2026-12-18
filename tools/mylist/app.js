@@ -1390,16 +1390,110 @@ function updateEditSubtaskProgress() {
     if (editSubtaskProgress.textContent !== text) editSubtaskProgress.textContent = text;
 }
 
+editSubtaskList.addEventListener('keydown', e => {
+    const grip = e.target.closest('.subtask-grip');
+    if (!grip || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const row = grip.closest('.editor-subtask');
+    if (e.key === 'ArrowUp') row.previousElementSibling?.before(row);
+    else row.nextElementSibling?.after(row);
+    grip.focus();
+});
+
+let cancelSubtaskSort = null;
+
+editSubtaskList.addEventListener('pointerdown', e => {
+    const grip = e.target.closest('.subtask-grip');
+    if (!grip || e.button !== 0 || !e.isPrimary || cancelSubtaskSort) return;
+    e.preventDefault();
+    const list = editSubtaskList;
+    if (list.childElementCount < 2) return;
+    const row = grip.closest('.editor-subtask');
+    const originalNext = row.nextElementSibling;
+    const body = list.closest('.editor-body');
+    const offset = e.clientY - row.getBoundingClientRect().top;
+    let y = e.clientY;
+    let sorting = false;
+    let frame;
+
+    // Capture on the list so moving the row never interrupts the gesture.
+    list.setPointerCapture(e.pointerId);
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    list.addEventListener('pointermove', move, options);
+    list.addEventListener('pointerup', end, options);
+    list.addEventListener('lostpointercapture', end, options);
+    list.addEventListener('pointercancel', end, options);
+    cancelSubtaskSort = () => finish(false);
+
+    function move(event) {
+        if (event.pointerId !== e.pointerId) return;
+        y = event.clientY;
+        if (!sorting && Math.abs(y - e.clientY) >= 4) {
+            sorting = true;
+            row.classList.add('is-sorting');
+        }
+        if (sorting && !frame) frame = requestAnimationFrame(position);
+    }
+
+    function position() {
+        frame = null;
+        const bounds = body.getBoundingClientRect();
+        const edge = Math.max(0, y - bounds.bottom + 36) - Math.max(0, bounds.top + 36 - y);
+        if (edge) {
+            const top = body.scrollTop;
+            body.scrollTop += Math.max(-12, Math.min(12, edge / 4));
+            if (body.scrollTop !== top) frame = requestAnimationFrame(position);
+        }
+
+        row.style.transform = '';
+        // Cross each neighbor's midpoint with the leading edge of the row.
+        while (row.previousElementSibling) {
+            const prev = row.previousElementSibling.getBoundingClientRect();
+            if (y - offset >= prev.top + prev.height / 2) break;
+            row.previousElementSibling.before(row);
+        }
+        while (row.nextElementSibling) {
+            const next = row.nextElementSibling.getBoundingClientRect();
+            if (y - offset + row.offsetHeight <= next.top + next.height / 2) break;
+            row.nextElementSibling.after(row);
+        }
+        row.style.transform = `translateY(${y - offset - row.getBoundingClientRect().top}px)`;
+    }
+
+    function end(event) {
+        if (event.pointerId === e.pointerId) finish(event.type === 'pointerup');
+    }
+
+    function finish(commit) {
+        events.abort();
+        cancelSubtaskSort = null;
+        if (!sorting) return;
+        cancelAnimationFrame(frame);
+        if (commit && frame) {
+            position();
+            cancelAnimationFrame(frame);
+        }
+        row.style.transform = '';
+        row.classList.remove('is-sorting');
+        if (!commit && row.parentNode === list) {
+            list.insertBefore(row, originalNext?.parentNode === list ? originalNext : null);
+        }
+    }
+});
+
 function appendEditSubtask({ text = '', done = false } = {}) {
     const row = editSubtaskRow.content.firstElementChild.cloneNode(true);
     const checkbox = row.querySelector('input');
     const field = row.querySelector('textarea');
-    const remove = row.querySelector('button');
+    const remove = row.querySelector('.editor-subtask-remove');
+    const grip = row.querySelector('.subtask-grip');
     field.value = text;
     checkbox.checked = done;
 
     function updateRowLabels() {
         const name = field.value.trim();
+        grip.setAttribute('aria-label', name ? `移动子任务：${name}` : '移动子任务');
         checkbox.setAttribute('aria-label', name ? `完成子任务：${name}` : '完成子任务');
         remove.setAttribute('aria-label', name ? `删除子任务：${name}` : '删除子任务');
     }
@@ -1491,6 +1585,7 @@ function openEditSheet(id, { focusNote = false } = {}) {
 }
 
 function closeEditSheet() {
+    cancelSubtaskSort?.();
     editSheet.hidden = true;
     editingId = null;
 }

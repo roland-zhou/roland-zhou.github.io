@@ -24,9 +24,9 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=7">
+    <link rel="stylesheet" href="./style.css?v=8">
     <link rel="stylesheet" href="../shared/cloud-sync.css?v=2">
-    <script type="module" src="./app.js?v=14"></script>
+    <script type="module" src="./app.js?v=15"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
@@ -319,6 +319,9 @@
                     </button>
                     <template id="edit-subtask-row">
                         <li class="editor-subtask">
+                            <button class="task-grip subtask-grip" type="button" title="拖动排序，或用上下方向键移动">
+                                <svg><use href="#i-grip"/></svg>
+                            </button>
                             <label class="editor-subtask-toggle">
                                 <input type="checkbox" aria-label="完成子任务">
                             </label>
