@@ -1,14 +1,15 @@
 import {
-    MAX_RUN_LEVEL, PALETTE_SIZE, buildIndex, cloneNode, compareVersions, computeLayout, countNodes, createMap, createNode,
-    dueDate, dueDayLabel, dueStatus, expandQuickDue, exportOPML, highlightPrefix, importOPML, isValidMap, isValidNode, mergeMindStates, nextColor, nextWaitSince, nodesToPlainText, parseDue, parseHighlight, sampleMap, subtreeDepth, subtreeIds,
+    MAX_RUN_LEVEL, PALETTE_SIZE, buildIndex, cloneNode, compareVersions, computeLayout, countClearableDone, countNodes, createMap, createNode,
+    dueDate, dueDayLabel, dueStatus, expandQuickDue, exportOPML, highlightPrefix, importOPML, isValidMap, isValidNode, mergeMindStates, nextColor, nextWaitSince, nodesToPlainText, parseDue, parseHighlight, pruneCompletedNodes, sampleMap, subtreeDepth, subtreeIds,
     visibleChildren, waitDuration, waitPrefix, waitShort,
-} from './model.js?v=1.7.0';
-import { celebrateCompletion } from './fireworks.js?v=1.7.0';
+} from './model.js?v=1.8.0';
+import { celebrateBatchClear, celebrateCompletion } from './fireworks.js?v=1.8.0';
 import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.8.0', note: '新增一键清除已完成待办，每个清除节点化作一朵烟花共同绽放' },
     { version: '1.7.0', note: '完成待办节点时按层级绽放小/中/大号烟花并展示完成横幅' },
     { version: '1.6.0', note: '新增外观主题设置（跟随系统 / 浅色 / 深色）' },
     { version: '1.5.3', note: '快捷日期新增 1tue / 2tue / 3mon 等跨周星期简写' },
@@ -750,9 +751,24 @@ function renderChrome() {
     $('map-title').textContent = title;
     document.title = `${title} · MyMind`;
     updateHistoryButtons();
+    updateClearDoneButton();
     updateNodeBar();
     syncNote();
     if (!sidebar.hidden) renderSidebar();
+}
+
+function updateClearDoneButton() {
+    const btn = document.querySelector('[data-cmd="clear-done"]');
+    const badge = $('clear-done-badge');
+    if (!btn || !badge) return;
+    const count = countClearableDone(activeMap().root);
+    btn.disabled = count === 0;
+    badge.hidden = count === 0;
+    badge.textContent = count > 99 ? '99+' : String(count);
+    const undoKey = isMac ? '⌘Z' : 'Ctrl+Z';
+    btn.title = count > 0
+        ? `清除已完成（${count} 项）并放烟花庆祝（可 ${undoKey} 撤销）`
+        : '暂无可清除的已完成待办';
 }
 
 function updateHistoryButtons() {
@@ -1258,6 +1274,36 @@ function toggleDone(id = selectedId) {
         select(id);
     });
     if (changed && celebration) celebrateCompletion(celebration);
+}
+
+function clearCompleted() {
+    if (editing) finishEdit(true);
+    const origins = new Map();
+    for (const el of nodesEl.children) {
+        const r = el.getBoundingClientRect();
+        origins.set(el.dataset.id, { x: r.left + r.width / 2, y: r.top + r.height / 2 });
+    }
+    let removed = [];
+    const changed = commit(root => {
+        removed = pruneCompletedNodes(root);
+        return removed.length > 0;
+    });
+    if (!changed || !removed.length) {
+        toast('当前导图没有可清除的已完成待办', 1600);
+        return;
+    }
+    const undoKey = isMac ? '⌘Z' : 'Ctrl+Z';
+    if (fireworksEnabled) {
+        const items = removed.map(item => ({
+            title: cleanCelebrationTitle(item.text),
+            colorIndex: item.color,
+            origin: origins.get(item.id) ?? null,
+            isTopLevel: item.isTopLevel,
+        }));
+        celebrateBatchClear(items, { undoKey });
+    } else {
+        toast(`已清除 ${removed.length} 项已完成待办（可 ${undoKey} 撤销）`, 2600);
+    }
 }
 
 function toggleFold(id = selectedId) {
@@ -2242,6 +2288,7 @@ const commands = {
     focus: toggleFocus,
     'super-focus': toggleSuperFocus,
     'due-highlight': toggleDueHighlight,
+    'clear-done': clearCompleted,
     help: () => {
         helpPanel.hidden = !helpPanel.hidden;
         if (!helpPanel.hidden) closeNote();

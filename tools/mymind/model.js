@@ -100,6 +100,60 @@ export function subtreeDepth(node) {
     return max;
 }
 
+function hasOpenDescendant(node) {
+    for (const c of node.children) {
+        if (c.task === 'open' || hasOpenDescendant(c)) return true;
+    }
+    return false;
+}
+
+function canClearDone(node) {
+    return node.task === 'done' && !hasOpenDescendant(node);
+}
+
+// Count all completed nodes that would be removed by batch-clearing the map (never includes root).
+export function countClearableDone(root) {
+    if (!root?.children?.length) return 0;
+    let total = 0;
+    const visit = (node) => {
+        for (const c of node.children) {
+            if (canClearDone(c)) total += countNodes(c);
+            else visit(c);
+        }
+    };
+    visit(root);
+    return total;
+}
+
+// Remove all completed subtrees under root (preserving root and any node that still has open descendants).
+// Returns flat metadata for every removed node so each one can launch its own firework.
+export function pruneCompletedNodes(root) {
+    const removed = [];
+    if (!root?.children?.length) return removed;
+
+    const collectSubtree = (node, color, isTopLevel) => {
+        removed.push({ id: node.id, text: node.text, color, isTopLevel });
+        for (const c of node.children) collectSubtree(c, color, false);
+    };
+
+    const prune = (parent, depth, inheritedColor) => {
+        const kept = [];
+        parent.children.forEach((child, i) => {
+            const color = depth === 0 ? (Number.isInteger(child.color) ? child.color : i) : inheritedColor;
+            if (canClearDone(child)) {
+                collectSubtree(child, color, true);
+            } else {
+                prune(child, depth + 1, color);
+                kept.push(child);
+            }
+        });
+        parent.children = kept;
+    };
+
+    prune(root, 0, 0);
+    return removed;
+}
+
 export function subtreeIds(node, out = new Set()) {
     out.add(node.id);
     node.children.forEach(c => subtreeIds(c, out));
