@@ -77,25 +77,25 @@ function buildSingleCueSheet(tier, { w, h, accentHue, descendants }) {
                 delay: 110,
                 x0: safeX(0.38, 0.48),
                 y0: h + 16,
-                x1: safeX(0.32, 0.43),
-                y1: safeY(0.22, 0.33),
+                x1: safeX(0.34, 0.46),
+                y1: safeY(0.28, 0.42),
                 flight: 0.28,
                 hue: h1,
                 hue2: 46,
                 style: 'chrysanthemum',
-                scale: 0.92,
+                scale: 0.96,
             },
             {
                 delay: 320,
                 x0: safeX(0.54, 0.64),
                 y0: h + 16,
-                x1: safeX(0.58, 0.70),
-                y1: safeY(0.24, 0.36),
+                x1: safeX(0.56, 0.68),
+                y1: safeY(0.30, 0.45),
                 flight: 0.30,
                 hue: h2,
                 hue2: h1,
                 style: 'peony',
-                scale: 0.86,
+                scale: 0.90,
             },
         );
         return cues;
@@ -213,9 +213,8 @@ function buildBatchCueSheet(items, { w, h }) {
         const { item } = chosen[i];
         phase = (phase + phi) % 1;
         const fracX = 0.12 + phase * 0.76;
-        // Keep bursts framing the center banner (upper sky or left/right flanks).
-        const inCenterX = fracX > 0.34 && fracX < 0.66;
-        const fracY = inCenterX ? rand(0.13, 0.30) : rand(0.16, 0.44);
+        // Banner now sits near the bottom, so bursts can fill the whole upper & central sky freely.
+        const fracY = rand(0.15, 0.50);
 
         const targetX = w * fracX;
         const targetY = h * fracY;

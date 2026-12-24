@@ -3,12 +3,13 @@ import {
     dueDate, dueDayLabel, dueStatus, expandQuickDue, exportOPML, highlightPrefix, importOPML, isValidMap, isValidNode, mergeMindStates, nextColor, nextWaitSince, nodesToPlainText, parseDue, parseHighlight, pruneCompletedNodes, sampleMap, subtreeDepth, subtreeIds,
     visibleChildren, waitDuration, waitPrefix, waitShort,
 } from './model.js?v=1.8.0';
-import { celebrateBatchClear, celebrateCompletion } from './fireworks.js?v=1.8.0';
+import { celebrateBatchClear, celebrateCompletion } from './fireworks.js?v=1.8.1';
 import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.8.1', note: '烟花完成横幅移至画面偏底部，采用轻透边框与霓虹发光文字效果' },
     { version: '1.8.0', note: '新增一键清除已完成待办，每个清除节点化作一朵烟花共同绽放' },
     { version: '1.7.0', note: '完成待办节点时按层级绽放小/中/大号烟花并展示完成横幅' },
     { version: '1.6.0', note: '新增外观主题设置（跟随系统 / 浅色 / 深色）' },

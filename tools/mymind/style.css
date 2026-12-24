@@ -674,127 +674,165 @@ kbd { font: 12px/1 inherit; padding: 3px 5px; border-radius: 5px; background: va
 .fw-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .fw-stage {
     position: absolute; inset: 0; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; padding: 24px; pointer-events: none;
+    align-items: center; justify-content: flex-end;
+    padding: 24px 24px calc(62px + env(safe-area-inset-bottom));
+    pointer-events: none;
 }
 
 .fw-banner {
-    position: relative; display: flex; align-items: center; gap: 14px;
-    max-width: min(86vw, 480px); margin-top: 10vh;
-    color: #f7f8fc; overflow: hidden;
-    -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5);
-    opacity: 0; transform: translateY(16px) scale(.88);
-    transition: opacity .32s cubic-bezier(.2, .9, .3, 1.05), transform .42s cubic-bezier(.18, .92, .28, 1.12);
+    position: relative; display: flex; align-items: center; gap: 12px;
+    max-width: min(86vw, 460px);
+    color: rgba(244, 248, 255, .88); overflow: hidden;
+    -webkit-backdrop-filter: blur(10px) saturate(1.25); backdrop-filter: blur(10px) saturate(1.25);
+    opacity: 0; transform: translateY(18px) scale(.94);
+    transition: opacity .38s ease, transform .46s cubic-bezier(.18, .92, .28, 1.05);
 }
 .fw-overlay.fw-visible .fw-banner { opacity: 1; transform: translateY(0) scale(1); }
-.fw-overlay.fw-leaving .fw-banner { opacity: 0; transform: translateY(-8px) scale(.96); transition: opacity .28s ease, transform .28s ease; }
+.fw-overlay.fw-leaving .fw-banner { opacity: 0; transform: translateY(8px) scale(.97); transition: opacity .3s ease, transform .3s ease; }
 
 .fw-small .fw-banner {
-    padding: 12px 22px 12px 15px; border-radius: 999px;
-    background: linear-gradient(135deg, rgba(22, 28, 44, .82), rgba(14, 18, 30, .86));
-    border: 1px solid rgba(130, 232, 182, .38);
-    box-shadow: 0 12px 34px rgba(0, 0, 0, .42), 0 0 24px rgba(72, 214, 150, .18);
+    padding: 9px 18px 9px 13px; border-radius: 999px;
+    background: rgba(10, 16, 28, .28);
+    border: 1px solid rgba(130, 240, 194, .18);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, .24), 0 0 18px rgba(72, 224, 164, .10);
 }
 
 .fw-medium .fw-banner {
-    padding: 16px 26px 16px 20px; border-radius: 18px;
-    background: linear-gradient(135deg, rgba(26, 33, 62, .86), rgba(16, 20, 40, .90));
-    border: 1px solid rgba(146, 194, 255, .44);
-    box-shadow: 0 16px 46px rgba(0, 0, 0, .52), 0 0 38px rgba(108, 168, 255, .24);
+    padding: 12px 22px 12px 16px; border-radius: 16px;
+    background: rgba(12, 16, 34, .30);
+    border: 1px solid rgba(154, 206, 255, .18);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .28), 0 0 24px rgba(126, 184, 255, .12);
 }
 .fw-medium .fw-banner::before {
-    content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px;
-    background: linear-gradient(90deg, transparent, #7ec8ff, #ffd875, #ff8fc7, transparent);
+    content: ''; position: absolute; left: 14%; right: 14%; top: 0; height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(136, 214, 255, .55), rgba(255, 198, 232, .55), transparent);
 }
 
 .fw-large .fw-banner {
-    padding: 20px 32px 20px 24px; border-radius: 22px;
-    background: linear-gradient(135deg, rgba(36, 30, 56, .88), rgba(18, 16, 34, .92) 55%, rgba(44, 30, 22, .88));
-    border: 1.5px solid rgba(255, 214, 112, .62);
-    box-shadow:
-        0 20px 60px rgba(0, 0, 0, .62),
-        0 0 54px rgba(255, 198, 76, .28),
-        inset 0 1px 0 rgba(255, 240, 190, .35);
+    padding: 14px 26px 14px 18px; border-radius: 18px;
+    background: rgba(14, 13, 28, .32);
+    border: 1px solid rgba(255, 216, 132, .20);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, .32), 0 0 28px rgba(255, 198, 92, .12);
 }
 .fw-large .fw-banner::before {
-    content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2.5px;
-    background: linear-gradient(90deg, transparent, #ffd56b, #fff2bf, #ff9bd2, #80dcff, transparent);
+    content: ''; position: absolute; left: 10%; right: 10%; top: 0; height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255, 216, 120, .62), rgba(255, 166, 218, .56), rgba(136, 224, 255, .56), transparent);
 }
 .fw-large .fw-banner::after {
     content: ''; position: absolute; inset: 0;
-    background: linear-gradient(115deg, transparent 28%, rgba(255, 240, 190, .18) 48%, transparent 66%);
+    background: linear-gradient(115deg, transparent 32%, rgba(255, 240, 196, .09) 49%, transparent 65%);
     transform: translateX(-120%);
-    animation: fw-sheen 2.4s ease-in-out .35s infinite;
+    animation: fw-sheen 3s ease-in-out .4s infinite;
     pointer-events: none;
 }
 
 .fw-badge {
-    width: 38px; height: 38px; border-radius: 50%; flex: none;
+    width: 30px; height: 30px; border-radius: 50%; flex: none;
     display: grid; place-items: center;
 }
 .fw-badge svg {
-    width: 20px; height: 20px; fill: none; stroke: currentColor;
-    stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round;
+    width: 16px; height: 16px; fill: none; stroke: currentColor;
+    stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round;
 }
 .fw-small .fw-badge {
-    width: 34px; height: 34px;
-    background: radial-gradient(circle at 30% 30%, #6ef2b4, #26b874);
-    color: #062918; box-shadow: 0 0 18px rgba(72, 224, 152, .45);
+    background: rgba(86, 236, 174, .12);
+    border: 1px solid rgba(118, 245, 192, .34);
+    color: #9bf7d2;
+    box-shadow: 0 0 14px rgba(84, 236, 174, .26);
 }
 .fw-medium .fw-badge {
-    width: 42px; height: 42px;
-    background: radial-gradient(circle at 30% 30%, #ffe694, #63a8ff);
-    color: #0b1630; box-shadow: 0 0 22px rgba(124, 186, 255, .48);
+    width: 34px; height: 34px;
+    background: rgba(136, 198, 255, .12);
+    border: 1px solid rgba(164, 214, 255, .34);
+    color: #bde2ff;
+    box-shadow: 0 0 16px rgba(136, 198, 255, .28);
 }
 .fw-medium .fw-badge svg, .fw-large .fw-badge svg { fill: currentColor; stroke: none; }
 .fw-large .fw-badge {
-    width: 48px; height: 48px;
-    background: radial-gradient(circle at 30% 25%, #fff6cc, #ffbe3d 62%, #e67e22);
-    color: #3a1d00; box-shadow: 0 0 28px rgba(255, 206, 84, .65);
+    width: 38px; height: 38px;
+    background: rgba(255, 208, 102, .12);
+    border: 1px solid rgba(255, 218, 134, .36);
+    color: #ffe299;
+    box-shadow: 0 0 20px rgba(255, 204, 96, .30);
     animation: fw-badge-pop .65s cubic-bezier(.2, 1.35, .4, 1) .08s both;
 }
-.fw-large .fw-badge svg { width: 24px; height: 24px; }
+.fw-large .fw-badge svg { width: 19px; height: 19px; filter: drop-shadow(0 0 6px rgba(255, 214, 110, .65)); }
 
 .fw-banner-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .fw-eyebrow {
-    font-size: 11.5px; font-weight: 700; letter-spacing: .12em;
-    text-transform: uppercase; opacity: .9;
+    font-size: 10.5px; font-weight: 600; letter-spacing: .14em;
+    text-transform: uppercase; opacity: .78;
 }
-.fw-small .fw-eyebrow { color: #7ff0ba; }
-.fw-medium .fw-eyebrow { color: #9ad2ff; }
-.fw-large .fw-eyebrow { color: #ffd978; font-size: 12.5px; letter-spacing: .16em; }
+.fw-small .fw-eyebrow {
+    color: #9ff5d0;
+    text-shadow: 0 0 8px rgba(86, 236, 174, .55);
+}
+.fw-medium .fw-eyebrow {
+    color: #b4dcff;
+    text-shadow: 0 0 9px rgba(132, 196, 255, .6);
+}
+.fw-large .fw-eyebrow {
+    color: #ffe09e; font-size: 11px; letter-spacing: .18em;
+    text-shadow: 0 0 10px rgba(255, 204, 96, .6), 0 0 20px rgba(255, 136, 198, .3);
+}
 
 .fw-title {
-    font-size: 16px; font-weight: 650; line-height: 1.35; color: #fff;
+    font-size: 15px; font-weight: 560; line-height: 1.38;
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
     overflow: hidden; overflow-wrap: anywhere;
+    letter-spacing: .02em;
 }
-.fw-medium .fw-title { font-size: 18px; }
+.fw-small .fw-title {
+    color: rgba(232, 255, 246, .92);
+    text-shadow:
+        0 0 6px rgba(112, 245, 190, .52),
+        0 0 16px rgba(64, 218, 168, .28);
+    animation: fw-neon-breathe 2.6s ease-in-out infinite;
+}
+.fw-medium .fw-title {
+    font-size: 16.5px;
+    background: linear-gradient(95deg, #d4f1ff 0%, #f5d8ff 46%, #ffe9a8 78%, #d4f1ff 100%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 6px rgba(136, 204, 255, .52)) drop-shadow(0 0 16px rgba(226, 138, 255, .28));
+    animation: fw-neon-flow 3.4s linear infinite;
+}
 .fw-large .fw-title {
-    font-size: 21px; font-weight: 700;
-    text-shadow: 0 2px 14px rgba(255, 208, 96, .28);
+    font-size: 18.5px; font-weight: 600;
+    background: linear-gradient(95deg, #fff3cc 0%, #ffd278 28%, #ffa6dc 54%, #9ce8ff 78%, #fff3cc 100%);
+    background-size: 240% 100%;
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 7px rgba(255, 208, 104, .56)) drop-shadow(0 0 18px rgba(255, 128, 204, .30));
+    animation: fw-neon-flow 3.2s linear infinite;
 }
 
 .fw-meta {
-    margin-top: 3px; font-size: 12px; font-weight: 550;
-    color: rgba(235, 240, 255, .78);
+    margin-top: 2px; font-size: 11.5px; font-weight: 500;
+    color: rgba(222, 232, 252, .68);
+    text-shadow: 0 0 8px rgba(140, 190, 255, .32);
 }
-.fw-large .fw-meta { color: rgba(255, 232, 178, .88); font-size: 12.5px; }
-.fw-batch .fw-banner { min-width: min(76vw, 310px); }
+.fw-large .fw-meta {
+    color: rgba(255, 234, 192, .74); font-size: 12px;
+    text-shadow: 0 0 9px rgba(255, 204, 108, .35);
+}
+.fw-batch .fw-banner { min-width: min(74vw, 290px); }
 .fw-count {
     display: inline-block; min-width: 1.2em; text-align: center;
-    font-variant-numeric: tabular-nums; color: #ffe07d;
-    text-shadow: 0 0 18px rgba(255, 206, 84, .55);
+    font-variant-numeric: tabular-nums; font-weight: 700;
+    color: #ffe8a3;
+    -webkit-text-fill-color: #ffe8a3;
+    text-shadow: 0 0 10px rgba(255, 210, 96, .75), 0 0 22px rgba(255, 138, 198, .42);
 }
 .fw-count.fw-count-pop { animation: fw-count-bump .22s cubic-bezier(.2, 1.4, .4, 1); }
 .fw-ticker {
-    max-width: min(64vw, 360px); white-space: nowrap;
+    max-width: min(64vw, 350px); white-space: nowrap;
     overflow: hidden; text-overflow: ellipsis;
 }
 
 .fw-hint {
-    position: fixed; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom));
+    position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom));
     transform: translateX(-50%);
-    font-size: 12px; color: rgba(255, 255, 255, .46); letter-spacing: .04em;
+    font-size: 11.5px; color: rgba(255, 255, 255, .36); letter-spacing: .04em;
     white-space: nowrap; pointer-events: none;
     opacity: 0; transition: opacity .5s ease .5s;
 }
@@ -813,17 +851,27 @@ kbd { font: 12px/1 inherit; padding: 3px 5px; border-radius: 5px; background: va
     45% { transform: scale(1.24); }
     100% { transform: scale(1); }
 }
+@keyframes fw-neon-breathe {
+    0%, 100% { opacity: .88; text-shadow: 0 0 6px rgba(112, 245, 190, .48), 0 0 16px rgba(64, 218, 168, .24); }
+    50% { opacity: 1; text-shadow: 0 0 9px rgba(142, 255, 210, .72), 0 0 22px rgba(72, 232, 182, .42); }
+}
+@keyframes fw-neon-flow {
+    0% { background-position: 0% 50%; }
+    100% { background-position: 240% 50%; }
+}
 @media (prefers-reduced-motion: reduce) {
-    .fw-large .fw-banner::after, .fw-large .fw-badge, .fw-count.fw-count-pop { animation: none; }
+    .fw-large .fw-banner::after, .fw-large .fw-badge, .fw-count.fw-count-pop,
+    .fw-small .fw-title, .fw-medium .fw-title, .fw-large .fw-title { animation: none; }
     .fw-banner { transition: opacity .22s ease; transform: none; }
     .fw-overlay.fw-visible .fw-banner, .fw-overlay.fw-leaving .fw-banner { transform: none; }
 }
 
 @media (max-width: 640px) {
-    .fw-large .fw-banner { padding: 16px 22px 16px 18px; }
-    .fw-large .fw-title { font-size: 18px; }
-    .fw-medium .fw-banner { padding: 14px 20px 14px 16px; }
-    .fw-medium .fw-title { font-size: 16px; }
+    .fw-stage { padding: 18px 16px calc(54px + env(safe-area-inset-bottom)); }
+    .fw-large .fw-banner { padding: 12px 18px 12px 14px; }
+    .fw-large .fw-title { font-size: 16.5px; }
+    .fw-medium .fw-banner { padding: 10px 16px 10px 14px; }
+    .fw-medium .fw-title { font-size: 15px; }
     .node-bar { bottom: 62px; }
     .doc-bar { max-width: calc(100vw - 246px - env(safe-area-inset-right)); }
     .tool-bar { right: calc(12px + env(safe-area-inset-right)); gap: 0; }
