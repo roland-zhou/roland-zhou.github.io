@@ -24,9 +24,9 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg">
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
     <link rel="manifest" href="./manifest.webmanifest">
-    <link rel="stylesheet" href="./style.css?v=1.6.0">
+    <link rel="stylesheet" href="./style.css?v=1.7.0">
     <link rel="stylesheet" href="../shared/cloud-sync.css?v=2">
-    <script type="module" src="./app.js?v=1.6.0"></script>
+    <script type="module" src="./app.js?v=1.7.0"></script>
 </head>
 <body>
     <svg class="sprite" aria-hidden="true">
@@ -145,6 +145,10 @@
             <button class="icon-btn danger" data-cmd="batch-delete" title="删除所选" aria-label="删除所选"><svg><use href="#i-trash"/></svg></button>
         </footer>
         <div class="sidebar-theme" role="group" aria-label="外观主题">
+            <div class="sidebar-toggle-row">
+                <span class="sidebar-theme-label">完成烟花</span>
+                <button type="button" id="fireworks-toggle" class="switch-btn" role="switch" aria-label="完成任务时播放烟花" aria-pressed="true"></button>
+            </div>
             <span class="sidebar-theme-label">外观主题</span>
             <div id="theme-seg" class="theme-seg">
                 <button type="button" class="theme-seg-btn" data-theme-val="auto" aria-pressed="true">跟随系统</button>

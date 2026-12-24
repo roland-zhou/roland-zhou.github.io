@@ -89,6 +89,17 @@ export function countNodes(node) {
     return 1 + node.children.reduce((sum, c) => sum + countNodes(c), 0);
 }
 
+// Maximum descendant layers below a node (0 for a leaf, 1 for direct children only, 2+ for deeper subtrees).
+export function subtreeDepth(node) {
+    if (!node?.children?.length) return 0;
+    let max = 0;
+    for (const c of node.children) {
+        const d = 1 + subtreeDepth(c);
+        if (d > max) max = d;
+    }
+    return max;
+}
+
 export function subtreeIds(node, out = new Set()) {
     out.add(node.id);
     node.children.forEach(c => subtreeIds(c, out));

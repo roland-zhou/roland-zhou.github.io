@@ -569,6 +569,21 @@ body.sidebar-open .doc-bar { display: none; }
     background: var(--panel-solid); color: var(--ink); font-weight: 600;
     box-shadow: 0 1px 2px rgba(0, 0, 0, .08);
 }
+.sidebar-toggle-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 4px 2px 2px;
+}
+.switch-btn {
+    position: relative; width: 34px; height: 20px; border-radius: 999px;
+    background: var(--line); transition: background .16s ease; flex: none;
+}
+.switch-btn::after {
+    content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+    border-radius: 50%; background: var(--panel-solid);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .2); transition: transform .16s ease;
+}
+.switch-btn[aria-pressed="true"] { background: var(--accent); }
+.switch-btn[aria-pressed="true"]::after { transform: translateX(14px); }
 
 /* Right-click menu on a node. */
 .menu { z-index: 40; min-width: 210px; padding: 5px; border-radius: 12px; outline: none; }
@@ -613,7 +628,171 @@ kbd { font: 12px/1 inherit; padding: 3px 5px; border-radius: 5px; background: va
     background: var(--ink); color: var(--bg); box-shadow: var(--shadow); max-width: calc(100vw - 32px);
 }
 
+/* Task completion fireworks celebration overlay */
+.fw-overlay {
+    position: fixed; inset: 0; z-index: 100; overflow: hidden;
+    cursor: pointer; user-select: none; -webkit-user-select: none;
+    opacity: 0; transition: opacity .24s ease;
+}
+.fw-overlay.fw-visible { opacity: 1; }
+.fw-overlay.fw-small.fw-leaving { opacity: 0; pointer-events: none; transition: opacity .36s ease; }
+.fw-overlay.fw-medium.fw-leaving { opacity: 0; pointer-events: none; transition: opacity .44s ease; }
+.fw-overlay.fw-large.fw-leaving { opacity: 0; pointer-events: none; transition: opacity .52s ease; }
+
+.fw-backdrop { position: absolute; inset: 0; }
+.fw-small .fw-backdrop {
+    background: radial-gradient(ellipse at 50% 34%, rgba(14, 20, 42, .76), rgba(4, 6, 14, .88));
+    -webkit-backdrop-filter: blur(2px); backdrop-filter: blur(2px);
+}
+.fw-medium .fw-backdrop {
+    background: radial-gradient(ellipse at 50% 30%, rgba(16, 24, 54, .84), rgba(3, 5, 13, .94));
+    -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
+}
+.fw-large .fw-backdrop {
+    background:
+        radial-gradient(ellipse at 50% 24%, rgba(26, 32, 76, .74), transparent 62%),
+        radial-gradient(ellipse at 50% 88%, rgba(84, 48, 18, .22), transparent 55%),
+        rgba(3, 4, 12, .96);
+    -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+}
+
+.fw-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.fw-stage {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; padding: 24px; pointer-events: none;
+}
+
+.fw-banner {
+    position: relative; display: flex; align-items: center; gap: 14px;
+    max-width: min(86vw, 480px); margin-top: 10vh;
+    color: #f7f8fc; overflow: hidden;
+    -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5);
+    opacity: 0; transform: translateY(16px) scale(.88);
+    transition: opacity .32s cubic-bezier(.2, .9, .3, 1.05), transform .42s cubic-bezier(.18, .92, .28, 1.12);
+}
+.fw-overlay.fw-visible .fw-banner { opacity: 1; transform: translateY(0) scale(1); }
+.fw-overlay.fw-leaving .fw-banner { opacity: 0; transform: translateY(-8px) scale(.96); transition: opacity .28s ease, transform .28s ease; }
+
+.fw-small .fw-banner {
+    padding: 12px 22px 12px 15px; border-radius: 999px;
+    background: linear-gradient(135deg, rgba(22, 28, 44, .82), rgba(14, 18, 30, .86));
+    border: 1px solid rgba(130, 232, 182, .38);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, .42), 0 0 24px rgba(72, 214, 150, .18);
+}
+
+.fw-medium .fw-banner {
+    padding: 16px 26px 16px 20px; border-radius: 18px;
+    background: linear-gradient(135deg, rgba(26, 33, 62, .86), rgba(16, 20, 40, .90));
+    border: 1px solid rgba(146, 194, 255, .44);
+    box-shadow: 0 16px 46px rgba(0, 0, 0, .52), 0 0 38px rgba(108, 168, 255, .24);
+}
+.fw-medium .fw-banner::before {
+    content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px;
+    background: linear-gradient(90deg, transparent, #7ec8ff, #ffd875, #ff8fc7, transparent);
+}
+
+.fw-large .fw-banner {
+    padding: 20px 32px 20px 24px; border-radius: 22px;
+    background: linear-gradient(135deg, rgba(36, 30, 56, .88), rgba(18, 16, 34, .92) 55%, rgba(44, 30, 22, .88));
+    border: 1.5px solid rgba(255, 214, 112, .62);
+    box-shadow:
+        0 20px 60px rgba(0, 0, 0, .62),
+        0 0 54px rgba(255, 198, 76, .28),
+        inset 0 1px 0 rgba(255, 240, 190, .35);
+}
+.fw-large .fw-banner::before {
+    content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2.5px;
+    background: linear-gradient(90deg, transparent, #ffd56b, #fff2bf, #ff9bd2, #80dcff, transparent);
+}
+.fw-large .fw-banner::after {
+    content: ''; position: absolute; inset: 0;
+    background: linear-gradient(115deg, transparent 28%, rgba(255, 240, 190, .18) 48%, transparent 66%);
+    transform: translateX(-120%);
+    animation: fw-sheen 2.4s ease-in-out .35s infinite;
+    pointer-events: none;
+}
+
+.fw-badge {
+    width: 38px; height: 38px; border-radius: 50%; flex: none;
+    display: grid; place-items: center;
+}
+.fw-badge svg {
+    width: 20px; height: 20px; fill: none; stroke: currentColor;
+    stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round;
+}
+.fw-small .fw-badge {
+    width: 34px; height: 34px;
+    background: radial-gradient(circle at 30% 30%, #6ef2b4, #26b874);
+    color: #062918; box-shadow: 0 0 18px rgba(72, 224, 152, .45);
+}
+.fw-medium .fw-badge {
+    width: 42px; height: 42px;
+    background: radial-gradient(circle at 30% 30%, #ffe694, #63a8ff);
+    color: #0b1630; box-shadow: 0 0 22px rgba(124, 186, 255, .48);
+}
+.fw-medium .fw-badge svg, .fw-large .fw-badge svg { fill: currentColor; stroke: none; }
+.fw-large .fw-badge {
+    width: 48px; height: 48px;
+    background: radial-gradient(circle at 30% 25%, #fff6cc, #ffbe3d 62%, #e67e22);
+    color: #3a1d00; box-shadow: 0 0 28px rgba(255, 206, 84, .65);
+    animation: fw-badge-pop .65s cubic-bezier(.2, 1.35, .4, 1) .08s both;
+}
+.fw-large .fw-badge svg { width: 24px; height: 24px; }
+
+.fw-banner-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.fw-eyebrow {
+    font-size: 11.5px; font-weight: 700; letter-spacing: .12em;
+    text-transform: uppercase; opacity: .9;
+}
+.fw-small .fw-eyebrow { color: #7ff0ba; }
+.fw-medium .fw-eyebrow { color: #9ad2ff; }
+.fw-large .fw-eyebrow { color: #ffd978; font-size: 12.5px; letter-spacing: .16em; }
+
+.fw-title {
+    font-size: 16px; font-weight: 650; line-height: 1.35; color: #fff;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    overflow: hidden; overflow-wrap: anywhere;
+}
+.fw-medium .fw-title { font-size: 18px; }
+.fw-large .fw-title {
+    font-size: 21px; font-weight: 700;
+    text-shadow: 0 2px 14px rgba(255, 208, 96, .28);
+}
+
+.fw-meta {
+    margin-top: 3px; font-size: 12px; font-weight: 550;
+    color: rgba(235, 240, 255, .78);
+}
+.fw-large .fw-meta { color: rgba(255, 232, 178, .88); font-size: 12.5px; }
+
+.fw-hint {
+    position: fixed; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    font-size: 12px; color: rgba(255, 255, 255, .46); letter-spacing: .04em;
+    white-space: nowrap; pointer-events: none;
+    opacity: 0; transition: opacity .5s ease .5s;
+}
+.fw-overlay.fw-visible .fw-hint { opacity: 1; }
+
+@keyframes fw-sheen {
+    0% { transform: translateX(-120%); }
+    55%, 100% { transform: translateX(140%); }
+}
+@keyframes fw-badge-pop {
+    0% { transform: scale(.55) rotate(-18deg); }
+    100% { transform: scale(1) rotate(0deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .fw-large .fw-banner::after, .fw-large .fw-badge { animation: none; }
+    .fw-banner { transition: opacity .22s ease; transform: none; }
+    .fw-overlay.fw-visible .fw-banner, .fw-overlay.fw-leaving .fw-banner { transform: none; }
+}
+
 @media (max-width: 640px) {
+    .fw-large .fw-banner { padding: 16px 22px 16px 18px; }
+    .fw-large .fw-title { font-size: 18px; }
+    .fw-medium .fw-banner { padding: 14px 20px 14px 16px; }
+    .fw-medium .fw-title { font-size: 16px; }
     .node-bar { bottom: 62px; }
     .doc-bar { max-width: calc(100vw - 217px - env(safe-area-inset-right)); }
     .tool-bar { right: calc(12px + env(safe-area-inset-right)); gap: 0; }

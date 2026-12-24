@@ -1,13 +1,15 @@
 import {
     MAX_RUN_LEVEL, PALETTE_SIZE, buildIndex, cloneNode, compareVersions, computeLayout, countNodes, createMap, createNode,
-    dueDate, dueDayLabel, dueStatus, expandQuickDue, exportOPML, highlightPrefix, importOPML, isValidMap, isValidNode, mergeMindStates, nextColor, nextWaitSince, nodesToPlainText, parseDue, parseHighlight, sampleMap, subtreeIds,
+    dueDate, dueDayLabel, dueStatus, expandQuickDue, exportOPML, highlightPrefix, importOPML, isValidMap, isValidNode, mergeMindStates, nextColor, nextWaitSince, nodesToPlainText, parseDue, parseHighlight, sampleMap, subtreeDepth, subtreeIds,
     visibleChildren, waitDuration, waitPrefix, waitShort,
-} from './model.js?v=1.5.3';
+} from './model.js?v=1.7.0';
+import { celebrateCompletion } from './fireworks.js?v=1.7.0';
 import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.7.0', note: '完成待办节点时按层级绽放小/中/大号烟花并展示完成横幅' },
     { version: '1.6.0', note: '新增外观主题设置（跟随系统 / 浅色 / 深色）' },
     { version: '1.5.3', note: '快捷日期新增 1tue / 2tue / 3mon 等跨周星期简写' },
     { version: '1.5.2', note: '快捷时间新增 +20min / +1h 等相对时间简写' },
@@ -33,6 +35,7 @@ const DUE_HIGHLIGHT_STORE = 'mymind.dueHighlight';
 const CLIPBOARD_STORE = 'mymind.clipboard';
 const VERSION_STORE = 'mymind.version';
 const THEME_STORE = 'mymind.theme';
+const FIREWORKS_STORE = 'mymind.fireworks';
 
 // One-time migration from the old MyMindC keys so existing maps survive the rename.
 try {
@@ -97,6 +100,10 @@ let themeMode = (() => {
         return v === 'light' || v === 'dark' ? v : 'auto';
     } catch { return 'auto'; }
 })();
+let fireworksEnabled = (() => {
+    try { return localStorage.getItem(FIREWORKS_STORE) !== '0'; }
+    catch { return true; }
+})();
 
 const activeMap = () => state.maps.find(m => m.id === state.activeId);
 const nodeEl = id => nodesEl.querySelector(`.node[data-id="${CSS.escape(id)}"]`);
@@ -156,6 +163,11 @@ window.addEventListener('storage', event => {
     if (event.key === THEME_STORE) {
         themeMode = event.newValue === 'light' || event.newValue === 'dark' ? event.newValue : 'auto';
         applyTheme();
+        return;
+    }
+    if (event.key === FIREWORKS_STORE) {
+        fireworksEnabled = event.newValue !== '0';
+        syncFireworksToggle();
         return;
     }
     if (event.key === CLIPBOARD_STORE) {
@@ -670,6 +682,21 @@ function setTheme(next) {
         else localStorage.setItem(THEME_STORE, themeMode);
     } catch { /* not critical */ }
     applyTheme();
+}
+
+function syncFireworksToggle() {
+    const btn = $('fireworks-toggle');
+    if (btn) {
+        btn.setAttribute('aria-pressed', String(fireworksEnabled));
+        btn.setAttribute('aria-checked', String(fireworksEnabled));
+    }
+}
+
+function toggleFireworks() {
+    fireworksEnabled = !fireworksEnabled;
+    try { localStorage.setItem(FIREWORKS_STORE, fireworksEnabled ? '1' : '0'); } catch { /* not critical */ }
+    syncFireworksToggle();
+    toast(fireworksEnabled ? '完成烟花已开启' : '已关闭完成烟花', 1200);
 }
 
 function drawLinks() {
@@ -1193,10 +1220,35 @@ function toggleWait() {
     });
 }
 
+function cleanCelebrationTitle(text) {
+    let value = String(text || '');
+    const hl = parseHighlight(value);
+    if (hl) value = value.slice(hl.length);
+    const wait = waitPrefix(value);
+    if (wait) value = value.slice(wait);
+    const due = parseDue(value);
+    if (due) value = value.slice(0, due.index);
+    return value.replace(/\s+/g, ' ').trim() || String(text || '').trim() || '已完成任务';
+}
+
 function toggleDone(id = selectedId) {
     const info = id && index.get(id);
     if (!info?.node.task) return;
-    commit(() => {
+    const completing = info.node.task !== 'done';
+    let celebration = null;
+    if (completing && fireworksEnabled) {
+        const el = nodeEl(id);
+        const box = el?.querySelector('.check') ?? el;
+        const rect = box?.getBoundingClientRect();
+        celebration = {
+            title: cleanCelebrationTitle(info.node.text),
+            depth: subtreeDepth(info.node),
+            descendants: countNodes(info.node) - 1,
+            colorIndex: info.color ?? 0,
+            origin: rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null,
+        };
+    }
+    const changed = commit(() => {
         if (info.node.task === 'done') {
             info.node.task = 'open';
         } else {
@@ -1205,6 +1257,7 @@ function toggleDone(id = selectedId) {
         }
         select(id);
     });
+    if (changed && celebration) celebrateCompletion(celebration);
 }
 
 function toggleFold(id = selectedId) {
@@ -2421,6 +2474,7 @@ $('theme-seg')?.addEventListener('click', event => {
     const btn = event.target.closest('[data-theme-val]');
     if (btn) setTheme(btn.dataset.themeVal);
 });
+$('fireworks-toggle')?.addEventListener('click', toggleFireworks);
 
 let hadExistingData = false;
 try { hadExistingData = localStorage.getItem(STORE) !== null; } catch { /* storage unavailable */ }
@@ -2428,6 +2482,7 @@ load();
 $('app-version').textContent = `v${APP_VERSION}`;
 renderHelp();
 applyTheme();
+syncFireworksToggle();
 syncFocusButton();
 syncSuperFocusButton();
 syncDueHighlight();
