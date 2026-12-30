@@ -258,6 +258,10 @@ svg use { pointer-events: none; }
 .canvas { position: fixed; inset: 0; overflow: hidden; touch-action: none; cursor: default; }
 .canvas.panning { cursor: grabbing; }
 .world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.world.kb-restore { transition: transform .22s cubic-bezier(.22, 1, .36, 1); }
+@media (prefers-reduced-motion: reduce) {
+    .world.kb-restore { transition: none; }
+}
 .links { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .links path { fill: none; stroke-linecap: round; }
 .nodes { position: absolute; left: 0; top: 0; }
@@ -529,6 +533,7 @@ body.sidebar-open .sync-bar { left: 296px; }
 .multi-count { font-size: 13px; color: var(--ink-2); padding: 0 6px 0 8px; white-space: nowrap; }
 .zoom-label { min-width: 50px; height: 32px; border-radius: 8px; font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 body.sidebar-open .doc-bar { display: none; }
+body.kb-open .node-bar, body.kb-open .zoom-bar, body.kb-open .sync-bar { display: none; }
 
 .panel { border-radius: 14px; }
 .sidebar {

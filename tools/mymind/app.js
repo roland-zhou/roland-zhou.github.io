@@ -9,6 +9,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.8.2', note: '移动端编辑节点时若被虚拟键盘遮挡，自动上移画布并在收起后恢复' },
     { version: '1.8.1', note: '烟花完成横幅移至画面偏底部，采用轻透边框与霓虹发光文字效果' },
     { version: '1.8.0', note: '新增一键清除已完成待办，每个清除节点化作一朵烟花共同绽放' },
     { version: '1.7.0', note: '完成待办节点时按层级绽放小/中/大号烟花并展示完成横幅' },
@@ -807,13 +808,162 @@ const select = id => setSelection(id ? [id] : [], id);
 
 /* ---------- View ---------- */
 
-function applyView() {
+const KB_CLEARANCE = 20;        // minimum gap above the virtual keyboard for the edited node
+let kbShiftY = 0;               // temporary vertical offset applied while the virtual keyboard is open
+let kbRestorePending = false;
+let kbRestoreRaf = 0;
+let kbTimers = [];
+let kbTransitionTimer = null;
+let kbBaselineWidth = innerWidth;
+let kbBaselineHeight = innerHeight;
+
+const isCoarsePointer = () => Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+
+function visibleViewport() {
+    const vv = window.visualViewport;
+    if (!vv) {
+        return { left: 0, top: 0, right: innerWidth, bottom: innerHeight, width: innerWidth, height: innerHeight };
+    }
+    return {
+        left: vv.offsetLeft,
+        top: vv.offsetTop,
+        right: vv.offsetLeft + vv.width,
+        bottom: vv.offsetTop + vv.height,
+        width: vv.width,
+        height: vv.height,
+    };
+}
+
+function isVirtualKeyboardOpen() {
+    const vv = window.visualViewport;
+    if (vv && innerHeight - vv.height * (vv.scale || 1) > 40) return true;
+    const h = vv ? vv.height : innerHeight;
+    if (isCoarsePointer() && innerWidth === kbBaselineWidth && kbBaselineHeight - h > 100) return true;
+    return false;
+}
+
+function clearKbTransition() {
+    clearTimeout(kbTransitionTimer);
+    kbTransitionTimer = null;
+    world.classList.remove('kb-restore');
+}
+
+function clearKbTimers() {
+    for (const t of kbTimers) clearTimeout(t);
+    kbTimers.length = 0;
+}
+
+function cancelKeyboardShift() {
+    kbShiftY = 0;
+    kbRestorePending = false;
+    if (kbRestoreRaf) {
+        cancelAnimationFrame(kbRestoreRaf);
+        kbRestoreRaf = 0;
+    }
+    clearKbTimers();
+    clearKbTransition();
+}
+
+function syncKeyboardClass() {
+    document.body.classList.toggle('kb-open', isVirtualKeyboardOpen());
+}
+
+function restoreKeyboardShift() {
+    kbRestoreRaf = 0;
+    if (!kbRestorePending || editing || drag) return;
+    kbRestorePending = false;
+    if (!kbShiftY) return;
+    const dy = -kbShiftY;
+    kbShiftY = 0;
+    view.y += dy;
+    applyView({ animate: true });
+}
+
+function scheduleKeyboardRestore() {
+    clearKbTimers();
+    if (!kbShiftY) {
+        kbRestorePending = false;
+        return;
+    }
+    kbRestorePending = true;
+    if (drag || kbRestoreRaf) return;
+    kbRestoreRaf = requestAnimationFrame(restoreKeyboardShift);
+}
+
+// Lift the canvas just enough to keep the edited node above the virtual keyboard,
+// and settle back down when the keyboard shrinks or closes.
+function adjustForKeyboard() {
+    syncKeyboardClass();
+    if (!editing) {
+        if (kbRestorePending && !drag) scheduleKeyboardRestore();
+        return;
+    }
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+    const p = positions.get(editing.id);
+    if (!p) return;
+    const vp = visibleViewport();
+    if (!isVirtualKeyboardOpen()) {
+        if (kbShiftY) {
+            const dy = -kbShiftY;
+            kbShiftY = 0;
+            view.y += dy;
+            applyView({ animate: true });
+        }
+        return;
+    }
+    const bottom = view.y + (p.y + p.h) * view.z;
+    const safeBottom = vp.bottom - KB_CLEARANCE;
+    let dy = 0;
+    if (bottom > safeBottom) {
+        dy = safeBottom - bottom;
+    } else if (kbShiftY < 0) {
+        dy = Math.min(-kbShiftY, safeBottom - bottom);
+    }
+    if (dy) {
+        view.y += dy;
+        kbShiftY += dy;
+        applyView();
+    }
+}
+
+function scheduleKeyboardChecks() {
+    clearKbTimers();
+    adjustForKeyboard();
+    for (const ms of [120, 320]) kbTimers.push(setTimeout(adjustForKeyboard, ms));
+}
+
+function onViewportChange() {
+    if (innerWidth !== kbBaselineWidth) {
+        kbBaselineWidth = innerWidth;
+        kbBaselineHeight = innerHeight;
+        cancelKeyboardShift();
+    } else if (!editing && !isVirtualKeyboardOpen()) {
+        kbBaselineHeight = innerHeight;
+    }
+    syncKeyboardClass();
+    if (editing) {
+        adjustForKeyboard();
+    } else if (kbRestorePending && !drag && !isVirtualKeyboardOpen()) {
+        scheduleKeyboardRestore();
+    }
+    positionNote();
+}
+
+function applyView({ animate = false } = {}) {
+    if (animate) {
+        world.classList.add('kb-restore');
+        clearTimeout(kbTransitionTimer);
+        kbTransitionTimer = setTimeout(clearKbTransition, 260);
+    } else if (kbTransitionTimer) {
+        clearKbTransition();
+    }
     world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
     $('zoom-label').textContent = `${Math.round(view.z * 100)}%`;
     positionNote();
 }
 
 function zoomAt(z, cx = innerWidth / 2, cy = innerHeight / 2) {
+    cancelKeyboardShift();
     z = clamp(z, MIN_ZOOM, MAX_ZOOM);
     const wx = (cx - view.x) / view.z;
     const wy = (cy - view.y) / view.z;
@@ -831,6 +981,7 @@ function bounds() {
 }
 
 function fit() {
+    cancelKeyboardShift();
     const b = bounds();
     const z = clamp(Math.min((innerWidth - 120) / (b.maxX - b.minX), (innerHeight - 170) / (b.maxY - b.minY), 1), MIN_ZOOM, 1);
     view = {
@@ -877,6 +1028,7 @@ canvas.addEventListener('wheel', event => {
         view.x -= dx;
         view.y -= dy;
     }
+    cancelKeyboardShift();
     applyView();
 }, { passive: false });
 for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, e => e.preventDefault());
@@ -898,6 +1050,12 @@ function placeCaret(el, selectAll) {
 
 function startEdit(id, { created = false, replace = null, caretAtEnd = false } = {}) {
     if (editing) finishEdit(true);
+    // Continuing straight into another edit (e.g. Tab / +) keeps any active keyboard shift.
+    kbRestorePending = false;
+    if (kbRestoreRaf) {
+        cancelAnimationFrame(kbRestoreRaf);
+        kbRestoreRaf = 0;
+    }
     const el = nodeEl(id);
     if (!el) return;
     select(id);
@@ -915,6 +1073,7 @@ function startEdit(id, { created = false, replace = null, caretAtEnd = false } =
     text.focus({ preventScroll: true });
     placeCaret(text, replace === null && !caretAtEnd);
     ensureVisible(id);
+    scheduleKeyboardChecks();
 }
 
 function readText(el) {
@@ -929,7 +1088,11 @@ function finishEdit(save) {
     el.classList.remove('editing');
     el.style.minWidth = '';
     const node = index.get(id)?.node;
-    if (!node) return render();
+    if (!node) {
+        render();
+        scheduleKeyboardRestore();
+        return;
+    }
     if (!save) {
         if (created) {
             // Cancelling a node that was just added removes it again.
@@ -943,6 +1106,7 @@ function finishEdit(save) {
             text.textContent = original;
         }
         render();
+        scheduleKeyboardRestore();
         return;
     }
     // A quick date typed at the end ("tmr", "next mon") is stored as a real date.
@@ -953,6 +1117,7 @@ function finishEdit(save) {
         touched();
     }
     render();
+    scheduleKeyboardRestore();
 }
 
 // "===" starts a waiting clock; changing the rest of the title keeps it running.
@@ -966,6 +1131,7 @@ function setTitle(node, value) {
 nodesEl.addEventListener('input', event => {
     if (!editing || event.target !== editing.text) return;
     relayout();
+    adjustForKeyboard();
     if (editing.id === activeMap().root.id) $('map-title').textContent = readText(editing.text) || '未命名导图';
 });
 
@@ -1529,6 +1695,7 @@ window.addEventListener('pointermove', event => {
     if (drag.kind === 'pan') {
         // A finger that never really travels is a tap on the background, which clears the selection.
         if (drag.tap && Math.hypot(dx, dy) > TAP_SLOP) drag.tap = false;
+        if (!drag.tap) cancelKeyboardShift();
         canvas.classList.add('panning');
         view.x = drag.vx + dx;
         view.y = drag.vy + dy;
@@ -1549,6 +1716,7 @@ window.addEventListener('pointermove', event => {
     if (!drag.started) {
         if (Math.hypot(dx, dy) < 5) return;
         drag.started = true;
+        cancelKeyboardShift();
         canvas.classList.add('busy');
         drag.sources = [];
         drag.subtree = new Set();
@@ -1596,6 +1764,7 @@ function endDrag(event, cancelled) {
             select(null);
             notePanel.hidden = true;
         }
+        if (kbRestorePending && !editing) scheduleKeyboardRestore();
         return;
     }
     if (current.kind === 'marquee') {
@@ -1606,10 +1775,12 @@ function endDrag(event, cancelled) {
             notePanel.hidden = true;
         }
         updateNodeBar();
+        if (kbRestorePending && !editing) scheduleKeyboardRestore();
         return;
     }
     if (!current.started) {
         if (!cancelled && selection.size > 1) select(current.id);
+        if (kbRestorePending && !editing) scheduleKeyboardRestore();
         return;
     }
     current.ghost.remove();
@@ -1649,6 +1820,7 @@ canvas.addEventListener('pointerdown', event => {
 }, true);
 
 function startPinch() {
+    cancelKeyboardShift();
     const span = pinchSpan();
     pinch = { ...span, z: view.z, wx: (span.mx - view.x) / view.z, wy: (span.my - view.y) / view.z };
 }
@@ -1786,13 +1958,14 @@ function positionNote() {
     if (notePanel.hidden || !noteFor) return;
     const el = nodeEl(noteFor);
     if (!el) return;
+    const vp = visibleViewport();
     const r = el.getBoundingClientRect();
     const w = notePanel.offsetWidth;
     const h = notePanel.offsetHeight;
     const gap = 12;
     const preferLeft = index.get(noteFor)?.side === 'left' && index.get(noteFor)?.parent;
-    const fitsRight = r.right + gap + w <= innerWidth - MARGIN;
-    const fitsLeft = r.left - gap - w >= MARGIN;
+    const fitsRight = r.right + gap + w <= vp.right - MARGIN;
+    const fitsLeft = r.left - gap - w >= vp.left + MARGIN;
     let x;
     let y = r.top - 6;
     if (preferLeft ? fitsLeft : !fitsRight && fitsLeft) x = r.left - gap - w;
@@ -1800,10 +1973,12 @@ function positionNote() {
     else {
         x = r.left + r.width / 2 - w / 2;
         y = r.bottom + gap;
-        if (y + h > innerHeight - MARGIN) y = r.top - gap - h;
+        if (y + h > vp.bottom - MARGIN) y = r.top - gap - h;
     }
-    x = clamp(x, MARGIN, innerWidth - MARGIN - w);
-    y = clamp(y, MARGIN, innerHeight - MARGIN - h);
+    const minX = vp.left + MARGIN;
+    const minY = vp.top + MARGIN;
+    x = clamp(x, minX, Math.max(minX, vp.right - MARGIN - w));
+    y = clamp(y, minY, Math.max(minY, vp.bottom - MARGIN - h));
     notePanel.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
 }
 
@@ -2538,7 +2713,9 @@ render();
 fit();
 checkVersionUpdate(hadExistingData);
 sync.start();
-addEventListener('resize', () => applyView());
+addEventListener('resize', onViewportChange);
+window.visualViewport?.addEventListener('resize', onViewportChange);
+window.visualViewport?.addEventListener('scroll', onViewportChange);
 
 if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register(new URL('./sw.js', import.meta.url))
