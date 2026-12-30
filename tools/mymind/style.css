@@ -273,7 +273,7 @@ svg use { pointer-events: none; }
     padding: 3px 5px 5px;
     border-radius: 6px;
     color: var(--ink);
-    user-select: none; -webkit-user-select: none;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
     white-space: pre-wrap; overflow-wrap: anywhere;
 }
 /* An empty title still takes one line, so blank nodes are measured at their editing height. */
@@ -457,6 +457,15 @@ svg use { pointer-events: none; }
     position: fixed; z-index: 50; pointer-events: none; max-width: 240px;
     padding: 5px 10px; border-radius: 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     background: var(--panel-solid); box-shadow: var(--shadow); border: 1px solid var(--line); opacity: .95;
+}
+.drag-ghost.touch-drag {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent-soft), 0 8px 24px rgba(0, 0, 0, .18);
+    animation: touch-lift .16s cubic-bezier(.2, 1.3, .4, 1);
+}
+@keyframes touch-lift {
+    from { transform: scale(.9); opacity: .65; }
+    to { transform: scale(1); opacity: .95; }
 }
 
 /* Floating controls */

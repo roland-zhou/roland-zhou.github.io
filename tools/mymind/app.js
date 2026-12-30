@@ -9,6 +9,7 @@ import { createCloudSync, formatSyncTime } from '../shared/cloud-sync.js';
 // Release changelog (newest first). Prepend a new entry on each user-facing update;
 // clients with an older stored version will see a one-line update toast on startup.
 const RELEASES = [
+    { version: '1.8.3', note: '触控端改为长按节点后再拖动，直接滑动可平稳拖动画布' },
     { version: '1.8.2', note: '移动端编辑节点时若被虚拟键盘遮挡，自动上移画布并在收起后恢复' },
     { version: '1.8.1', note: '烟花完成横幅移至画面偏底部，采用轻透边框与霓虹发光文字效果' },
     { version: '1.8.0', note: '新增一键清除已完成待办，每个清除节点化作一朵烟花共同绽放' },
@@ -53,6 +54,8 @@ const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 3;
 const MARGIN = 14;
 const TAP_SLOP = 6;              // pointer travel still counted as a tap, in px
+const TOUCH_DRAG_HOLD_MS = 380;  // hold duration before a touch starts dragging a node
+const TOUCH_HOLD_SLOP = 10;      // finger drift allowed while holding for a long press
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const MOD = isMac ? '⌘' : 'Ctrl ';
 const supportsPlaintext = (() => {
@@ -1049,6 +1052,7 @@ function placeCaret(el, selectAll) {
 }
 
 function startEdit(id, { created = false, replace = null, caretAtEnd = false } = {}) {
+    if (drag?.kind === 'node' && !drag.started) cancelDrag();
     if (editing) finishEdit(true);
     // Continuing straight into another edit (e.g. Tab / +) keeps any active keyboard shift.
     kbRestorePending = false;
@@ -1650,6 +1654,44 @@ function cancelDrag() {
     endDrag({ pointerId: drag.pointerId }, true);
 }
 
+function positionDragGhost(current, clientX, clientY) {
+    if (current.touch) {
+        const w = current.ghost.offsetWidth;
+        const h = current.ghost.offsetHeight;
+        current.ghost.style.left = `${clamp(clientX - w / 2, 8, innerWidth - w - 8)}px`;
+        current.ghost.style.top = `${clamp(clientY - h - 28, 8, innerHeight - h - 8)}px`;
+    } else {
+        current.ghost.style.left = `${clientX + 12}px`;
+        current.ghost.style.top = `${clientY + 10}px`;
+    }
+}
+
+function beginNodeDrag(current, clientX, clientY) {
+    current.started = true;
+    cancelKeyboardShift();
+    canvas.classList.add('busy');
+    current.sources = [];
+    current.subtree = new Set();
+    // The index visits parents before children, in tree order. Covered descendants move with their parent.
+    for (const [id, info] of index) {
+        if (!info.parent || !current.ids.has(id) || current.subtree.has(id)) continue;
+        current.sources.push(info);
+        subtreeIds(info.node, current.subtree);
+    }
+    for (const el of nodesEl.children) {
+        if (current.subtree.has(el.dataset.id)) el.classList.add('drag-source');
+    }
+    current.ghost = document.createElement('div');
+    current.ghost.className = current.touch ? 'drag-ghost touch-drag' : 'drag-ghost';
+    current.ghost.textContent = current.sources.length > 1
+        ? `移动 ${current.sources.length} 个分支`
+        : current.sources[0].node.text || ' ';
+    document.body.append(current.ghost);
+    positionDragGhost(current, clientX, clientY);
+    notePanel.hidden = true;
+    updateNodeBar();
+}
+
 canvas.addEventListener('pointerdown', event => {
     if (drag) return;
     const el = event.target.closest('.node');
@@ -1658,7 +1700,7 @@ canvas.addEventListener('pointerdown', event => {
     if (editing) finishEdit(true);
     if (document.activeElement === noteText) noteText.blur();
     const base = { pointerId: event.pointerId, x0: event.clientX, y0: event.clientY };
-    // Middle button or touch pans; the left button on empty canvas draws a selection box.
+    // Middle button or touch on empty canvas pans; left mouse on empty canvas draws a selection box.
     if (event.button === 1 || (!el && event.pointerType === 'touch')) {
         event.preventDefault();
         drag = { ...base, kind: 'pan', vx: view.x, vy: view.y, tap: event.pointerType === 'touch' };
@@ -1670,7 +1712,8 @@ canvas.addEventListener('pointerdown', event => {
     if (el) {
         getSelection()?.removeAllRanges();
         const id = el.dataset.id;
-        if (event.shiftKey || event.metaKey || event.ctrlKey) {
+        const isTouch = event.pointerType === 'touch';
+        if (!isTouch && (event.shiftKey || event.metaKey || event.ctrlKey)) {
             const ids = new Set(selection);
             if (ids.has(id) && ids.size > 1) {
                 ids.delete(id);
@@ -1680,8 +1723,38 @@ canvas.addEventListener('pointerdown', event => {
             }
             return;
         }
-        if (!selection.has(id)) select(id);
-        drag = { ...base, kind: 'node', id, ids: selection, movable: Boolean(index.get(id).parent), started: false };
+        const movable = Boolean(index.get(id)?.parent);
+        if (isTouch) {
+            // On touch screens, moving immediately after touching a node pans the canvas;
+            // dragging a node requires a long press first.
+            drag = {
+                ...base,
+                kind: 'node',
+                touch: true,
+                id,
+                ids: selection,
+                movable,
+                started: false,
+                x: event.clientX,
+                y: event.clientY,
+                holdTimer: null,
+            };
+            if (movable) {
+                const pending = drag;
+                pending.holdTimer = setTimeout(() => {
+                    if (drag !== pending || pending.kind !== 'node' || pending.started) return;
+                    pending.holdTimer = null;
+                    clearNodeTaps();
+                    if (!selection.has(pending.id)) select(pending.id);
+                    pending.ids = selection;
+                    beginNodeDrag(pending, pending.x, pending.y);
+                    navigator.vibrate?.(12);
+                }, TOUCH_DRAG_HOLD_MS);
+            }
+        } else {
+            if (!selection.has(id)) select(id);
+            drag = { ...base, kind: 'node', touch: false, id, ids: selection, movable, started: false };
+        }
     } else {
         const additive = event.shiftKey || event.metaKey || event.ctrlKey;
         drag = { ...base, kind: 'marquee', base: additive ? new Set(selection) : new Set(), moved: false };
@@ -1712,34 +1785,32 @@ window.addEventListener('pointermove', event => {
         updateMarquee(event);
         return;
     }
+    if (drag.touch && !drag.started) {
+        drag.x = event.clientX;
+        drag.y = event.clientY;
+        // Swiping before the long-press triggers switches smoothly to panning the canvas.
+        if (Math.hypot(dx, dy) > TOUCH_HOLD_SLOP) {
+            if (drag.holdTimer) clearTimeout(drag.holdTimer);
+            drag = {
+                pointerId: drag.pointerId,
+                kind: 'pan',
+                x0: event.clientX,
+                y0: event.clientY,
+                vx: view.x,
+                vy: view.y,
+                tap: false,
+            };
+            cancelKeyboardShift();
+            canvas.classList.add('panning');
+        }
+        return;
+    }
     if (!drag.movable) return;
     if (!drag.started) {
         if (Math.hypot(dx, dy) < 5) return;
-        drag.started = true;
-        cancelKeyboardShift();
-        canvas.classList.add('busy');
-        drag.sources = [];
-        drag.subtree = new Set();
-        // The index visits parents before children, in tree order. Covered descendants move with their parent.
-        for (const [id, info] of index) {
-            if (!info.parent || !drag.ids.has(id) || drag.subtree.has(id)) continue;
-            drag.sources.push(info);
-            subtreeIds(info.node, drag.subtree);
-        }
-        for (const el of nodesEl.children) {
-            if (drag.subtree.has(el.dataset.id)) el.classList.add('drag-source');
-        }
-        drag.ghost = document.createElement('div');
-        drag.ghost.className = 'drag-ghost';
-        drag.ghost.textContent = drag.sources.length > 1
-            ? `移动 ${drag.sources.length} 个分支`
-            : drag.sources[0].node.text || ' ';
-        document.body.append(drag.ghost);
-        notePanel.hidden = true;
-        updateNodeBar();
+        beginNodeDrag(drag, event.clientX, event.clientY);
     }
-    drag.ghost.style.left = `${event.clientX + 12}px`;
-    drag.ghost.style.top = `${event.clientY + 10}px`;
+    positionDragGhost(drag, event.clientX, event.clientY);
     // Nudge the canvas when dragging close to the window edge.
     const edge = 36;
     const px = event.clientX < edge ? 8 : event.clientX > innerWidth - edge ? -8 : 0;
@@ -1757,6 +1828,7 @@ function endDrag(event, cancelled) {
     if (!drag || event.pointerId !== drag.pointerId) return;
     const current = drag;
     drag = null;
+    if (current.holdTimer) clearTimeout(current.holdTimer);
     canvas.classList.remove('panning', 'busy');
     if (current.kind === 'pan') {
         // Touch has no marquee, so a tap on the empty background clears the selection here.
@@ -1779,7 +1851,7 @@ function endDrag(event, cancelled) {
         return;
     }
     if (!current.started) {
-        if (!cancelled && selection.size > 1) select(current.id);
+        if (!cancelled && !editing && (current.touch || selection.size > 1)) select(current.id);
         if (kbRestorePending && !editing) scheduleKeyboardRestore();
         return;
     }
